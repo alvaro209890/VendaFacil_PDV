@@ -8,7 +8,16 @@ let token = '';
 test.beforeAll(async ({ request }) => {
   let login = await request.post(`${api}/api/auth/login`, { data: fixture });
   if (login.status() === 401) {
-    login = await request.post(`${api}/api/auth/registro`, { data: fixture });
+    // O registro local fecha depois do primeiro usuário: a conta nova precisa de token.
+    const sessao = await request.post(`${api}/api/auth/login`, {
+      data: { usuario: 'e2e-carrinho', nome: 'Teste descartável', senha: 'fixture-e2e-carrinho' },
+    });
+    expect(sessao.status()).toBe(200);
+    const { token: adminToken } = await sessao.json();
+    login = await request.post(`${api}/api/auth/registro`, {
+      data: fixture,
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
   }
   expect(login.status()).toBe(200);
   token = (await login.json()).token;

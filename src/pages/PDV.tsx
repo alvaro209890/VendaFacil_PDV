@@ -25,7 +25,7 @@ import { imprimirRecibo, getLarguraRecibo, setLarguraRecibo } from "../lib/recib
 import type { ReciboData } from "../lib/recibo";
 import Mascote from "../components/Mascote";
 import { useAuthStore } from "../store/authStore";
-import { itemCarrinho, linhaCarrinho, limiteCarrinho, unidadeCarrinho, lerCarrinho, salvarCarrinho, faltaParaVender, pareceCodigo } from "../lib/carrinho";
+import { itemCarrinho, linhaCarrinho, limiteCarrinho, unidadeCarrinho, lerCarrinho, salvarCarrinho, faltaParaVender, lerMultiplicador, pareceCodigo } from "../lib/carrinho";
 import JanelaProdutoModal from "../components/JanelaProduto";
 import type { JanelaProduto } from "../components/JanelaProduto";
 import type { CartItem } from "../lib/carrinho";
@@ -264,17 +264,20 @@ export default function PDV() {
     modalPagamentoAnterior.current = modalPagamentoAberto;
   }, [modalPagamentoAberto]);
 
-  function addAoCarrinho(p: Produto, modo: 'embalagem' | 'unidade' = 'unidade'): boolean {
+  function addAoCarrinho(p: Produto, modo: 'embalagem' | 'unidade' = 'unidade', quantidade = 1): boolean {
     if (carrinhoBloqueado) return false;
-    const novo = itemCarrinho(p, modo);
+    const novo = itemCarrinho(p, modo, quantidade);
     if (!(novo.preco_venda > 0)) {
       setMsg({tipo:'erro', texto:`"${p.nome}" está sem preço de venda. Cadastre o preço em Produtos antes de vender.`});
       return false;
     }
     const existe = carrinho.find(i => linhaCarrinho(i) === linhaCarrinho(novo));
-    const qtd = (existe?.qtd || 0) + 1;
-    if (qtd > limiteCarrinho(novo, carrinho)) {
-      setMsg({tipo:'erro',texto:`Estoque insuficiente de "${p.nome}" para ${modo}.`});
+    const qtd = (existe?.qtd || 0) + quantidade;
+    const limite = limiteCarrinho(novo, carrinho);
+    if (qtd > limite) {
+      setMsg({tipo:'erro',texto: quantidade > 1
+        ? `Estoque insuficiente de "${p.nome}" para ${fmtQtd(quantidade)} ${unidadeCarrinho(novo)}: só cabe ${fmtQtd(limite)} nesta venda.`
+        : `Estoque insuficiente de "${p.nome}" para ${modo}.`});
       return false;
     }
     setCarrinho(prev => existe ? prev.map(i => linhaCarrinho(i) === linhaCarrinho(novo) ? {...i,qtd} : i) : [...prev,novo]);
@@ -283,15 +286,15 @@ export default function PDV() {
   }
 
   /** Vende 1 ou, se faltar estoque/preço, abre a janela para resolver ali mesmo. */
-  function venderOuCompletar(p: Produto, modo: 'embalagem' | 'unidade' = 'unidade') {
+  function venderOuCompletar(p: Produto, modo: 'embalagem' | 'unidade' = 'unidade', quantidade = 1) {
     if (carrinhoBloqueado) return;
-    const falta = faltaParaVender(p, modo, carrinho);
+    const falta = faltaParaVender(p, modo, carrinho, quantidade);
     if (falta.semPreco || falta.semEstoque) {
       setMsg(null);
       setJanela({ tipo: 'completar', produto: p, modo, ...falta });
       return;
     }
-    addAoCarrinho(p, modo);
+    addAoCarrinho(p, modo, quantidade);
   }
 
   function fecharJanela() {
@@ -321,7 +324,8 @@ export default function PDV() {
     }
     if (e.key !== "Enter") return;
     e.preventDefault();
-    const termo = e.currentTarget.value.trim();
+    // "6*código": 6 unidades de uma vez. "6*" sozinho espera o bipe.
+    const { qtd, termo } = lerMultiplicador(e.currentTarget.value);
     if (!termo) return;
     const exato = todosProdutos.find((p) => (p.codigo_barras && p.codigo_barras === termo) || (p.codigo_barras_unidade && p.codigo_barras_unidade === termo));
     const confere = (p: Produto) => p.nome.toLowerCase().includes(termo.toLowerCase()) || p.codigo_barras.includes(termo) || !!p.codigo_barras_unidade?.includes(termo);
@@ -329,8 +333,11 @@ export default function PDV() {
     const alvo = exato || produtos.find(confere) || todosProdutos.find(confere);
     setBusca("");
     if (alvo) {
+      const modo = exato?.vende_por_unidade && exato.codigo_barras === termo ? "embalagem" : "unidade";
+      // Multiplicador entra com a quantidade pedida; 1 unidade segue o fluxo normal (janela de completar).
       // addAoCarrinho devolve o foco à busca; a janela, se abrir, fica com ele.
-      venderOuCompletar(alvo, exato?.vende_por_unidade && exato.codigo_barras === termo ? "embalagem" : "unidade");
+      if (qtd > 1) addAoCarrinho(alvo, modo, qtd);
+      else venderOuCompletar(alvo, modo);
     } else {
       // Não cadastrado: janela de cadastro rápido, já com o código (ou o nome) digitado.
       setMsg(null);
@@ -1029,6 +1036,9 @@ export default function PDV() {
     painelDinheiroRef.current?.scrollIntoView({ block: "nearest" });
   }, [usaDinheiro, carrinhoVazio, divisao]);
 
+  // "6*" digitado: mostra a quantidade esperando o código.
+  const multiplicador = lerMultiplicador(busca);
+
   return (
     // Em tela larga a página fica na altura da janela: a grade de produtos rola
     // sozinha e o FINALIZAR VENDA não desce junto quando há muitos produtos.
@@ -1046,11 +1056,15 @@ export default function PDV() {
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
             onKeyDown={onBuscaKeyDown}
-            placeholder="Bipe o código de barras ou busque por nome  ·  Enter adiciona"
+            placeholder="Bipe o código de barras ou busque por nome  ·  6*código = 6 unidades  ·  Enter adiciona"
             className="w-full pl-12 pr-4 py-4 bg-slate-900/50 backdrop-blur-md border border-slate-800 rounded-2xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all text-sm shadow-xl"
             autoFocus
           />
-          <span className="absolute inset-y-0 right-4 hidden md:flex items-center pointer-events-none text-[10px] font-bold text-slate-600 uppercase tracking-wider">F2 finaliza</span>
+          {multiplicador.qtd > 1 ? (
+            <span className="absolute inset-y-0 right-4 flex items-center pointer-events-none text-[10px] font-bold text-brand-400 uppercase tracking-wider">{multiplicador.qtd} × aguardando o código</span>
+          ) : (
+            <span className="absolute inset-y-0 right-4 hidden md:flex items-center pointer-events-none text-[10px] font-bold text-slate-600 uppercase tracking-wider">F2 finaliza</span>
+          )}
         </div>
 
         {/* Grade de produtos */}

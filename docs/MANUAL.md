@@ -134,6 +134,10 @@ ela sai do total do dia, do caixa, do dashboard e dos relatórios.
    remove a linha. Para retirar a linha inteira de uma vez, use **− Remover**,
    inclusive para produto cadastrado na hora. O foco volta ao leitor e o total
    é recalculado; o cadastro e o estoque permanecem até concluir a venda.
+
+   Para várias unidades iguais, digite a quantidade e `*` antes do código
+   (`6*7891234567890`) e bipe uma vez: o item entra com quantidade 6 e o
+   total já sai multiplicado.
 3. Informe **desconto** (opcional).
 4. Escolha a **forma de pagamento**.
 5. Clique em **FINALIZAR VENDA** (atalho **F2**). O estoque baixa automaticamente.
@@ -143,6 +147,7 @@ ela sai do total do dia, do caixa, do dashboard e dos relatórios.
 | Tecla | Ação |
 |---|---|
 | Leitor + Enter na busca | Adiciona o código exato (ou primeiro resultado), limpa a busca |
+| Quantidade antes do bipe | Digite `6*código` e bipe uma vez: entra com 6 unidades (só o `*` multiplica; nome com "12x350" continua busca por nome) |
 | F2 | Finaliza pela mesma validação do botão; não atravessa pagamento em andamento |
 | F3 | Foca e seleciona a quantidade do último item do carrinho |
 | F4 | Volta à busca |

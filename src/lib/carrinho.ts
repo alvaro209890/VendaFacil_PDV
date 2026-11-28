@@ -50,12 +50,25 @@ export function salvarCarrinho(chave: string, itens: CartItem[]): boolean {
 /** O que impede vender mais 1 deste produto agora (no modo escolhido), contando o
  * que já está no carrinho. Usado para abrir a janela de cadastro/entrada no caixa
  * em vez de só mostrar erro. */
-export function faltaParaVender(p: Produto, modo: 'embalagem' | 'unidade', itens: CartItem[]): { semPreco: boolean; semEstoque: boolean } {
+export function faltaParaVender(p: Produto, modo: 'embalagem' | 'unidade', itens: CartItem[], quantidade = 1): { semPreco: boolean; semEstoque: boolean } {
   const novo = itemCarrinho(p, modo);
   const existe = itens.find(i => linhaCarrinho(i) === linhaCarrinho(novo));
-  const qtd = (existe?.qtd || 0) + 1;
+  const qtd = (existe?.qtd || 0) + quantidade;
   return { semPreco: !(novo.preco_venda > 0), semEstoque: qtd > limiteCarrinho(novo, itens) };
 }
 
 /** Termo bipado/digitado parece código de barras (só dígitos, 4 a 14)? */
 export const pareceCodigo = (termo: string) => /^\d{4,14}$/.test(termo.trim());
+
+/** "6*789123" → 6 unidades do termo "789123". Sem o `*` devolve o texto intacto.
+ * Só o `*` multiplica: nome com "12x350" continua sendo busca por nome.
+ * "6*" sozinho devolve termo vazio — o caixa espera o bipe. */
+export function lerMultiplicador(texto: string): { qtd: number; termo: string } {
+  const bruto = texto.trim();
+  const achado = bruto.match(/^(\d{1,3})\s*\*(.*)$/);
+  if (!achado) return { qtd: 1, termo: bruto };
+  const qtd = Number(achado[1]);
+  const termo = achado[2].trim();
+  if (!(qtd >= 2)) return { qtd: 1, termo: termo || bruto };
+  return { qtd, termo };
+}
