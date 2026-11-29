@@ -16,11 +16,13 @@ Dois caminhos:
 
 import io
 import os
+import asyncio
 import base64
 import json
 import logging
 import re
 import secrets
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -45,6 +47,13 @@ _MERCHANT_CITY_ENV = os.environ.get("VENDAFACIL_MERCHANT_CITY", "Querencia")
 
 _MP_BASE = "https://api.mercadopago.com"
 _MP_TIMEOUT = 30
+
+# Cache curto da chave PIX do Mercado Pago. GET /api/pix/mp/status é chamado a cada
+# carga da tela do PDV e cada chamada batia na API do MP (600-1000 ms medidos em
+# 29/11/2026), segurando o event loop e travando as outras rotas do caixa.
+_CHAVE_CACHE: dict[str, tuple[float, str]] = {}
+_CHAVE_TTL = 300  # segundos
+_MP_USUARIO_CACHE: dict[str, int] = {}
 
 
 def _pix_config() -> tuple[str, str, str]:
@@ -214,9 +223,13 @@ def _garantir_mp_user(token: str) -> int:
     _, mp_user = _mp_config()
     if mp_user:
         return mp_user
+    guardado = _MP_USUARIO_CACHE.get(token)
+    if guardado:
+        return guardado
     me = _mp_req(token, "GET", "/users/me")
     mp_user = int(me.get("id") or 0)
     if mp_user:
+        _MP_USUARIO_CACHE[token] = mp_user
         db.salvar_config_maquininha({"mp_user_id": mp_user}, _agora())
     return mp_user
 
@@ -229,6 +242,10 @@ def _chave_pix_mp(token: str) -> str:
     devolve a chave na conta de pessoa física (medido em 19/11/2026), então cai para
     a chave cadastrada na loja — que tem de ser a mesma da conta do MP.
     """
+    agora = time.monotonic()
+    guardada = _CHAVE_CACHE.get(token)
+    if guardada and agora - guardada[0] < _CHAVE_TTL:
+        return guardada[1]
     try:
         lista = _mp_req(token, "GET", "/v1/payment_methods")
         alvo = next((c for c in lista if (c.get("id") or "").lower() == "pix"), None)
@@ -236,10 +253,13 @@ def _chave_pix_mp(token: str) -> str:
             if (item.get("status") or "").lower() in {"", "enabled", "active"}:
                 chave = (item.get("key") or "").strip()
                 if chave:
+                    _CHAVE_CACHE[token] = (agora, chave)
                     return chave
     except _MPErro as e:
         logger.warning("mp_pix_chave_indisponivel status=%s msg=%s", e.status, e.mensagem)
     chave_loja, _, _ = _pix_config()
+    if chave_loja:
+        _CHAVE_CACHE[token] = (agora, chave_loja)
     return chave_loja
 
 
@@ -406,7 +426,7 @@ async def mp_status(request: Request) -> dict:
     origem = ""
     if token:
         try:
-            chave_mp = _chave_pix_mp(cfg.get("access_token", ""))
+            chave_mp = await asyncio.to_thread(_chave_pix_mp, cfg.get("access_token", ""))
         except Exception:
             chave_mp = ""
         if chave_mp and chave_mp != chave_loja:
@@ -426,15 +446,15 @@ async def criar_cobranca_mp(data: PixMpCobrancaInput, request: Request) -> dict:
     """Cria o pagamento PIX no Mercado Pago e devolve o QR para o cliente."""
     _get_user_id(request)
     token, _mp_user = _mp_config()
-    _garantir_mp_user(token)
-    chave_mp = _chave_pix_mp(token)
+    await asyncio.to_thread(_garantir_mp_user, token)
+    chave_mp = await asyncio.to_thread(_chave_pix_mp, token)
     if not chave_mp:
         raise HTTPException(status_code=503, detail="Nenhuma chave PIX para receber (loja e Mercado Pago vazias).")
     # O Mercado Pago exige o pagador; com PIX não há e-mail do cliente no balcão,
     # então usamos o e-mail da própria conta como identificação da cobrança.
     payer_email = ""
     try:
-        payer_email = (_mp_req(token, "GET", "/users/me").get("email") or "").strip()
+        payer_email = ((await asyncio.to_thread(_mp_req, token, "GET", "/users/me")).get("email") or "").strip()
     except _MPErro:
         payer_email = ""
     referencia = data.venda_uuid or f"venda-{secrets.token_hex(8)}"
@@ -450,7 +470,8 @@ async def criar_cobranca_mp(data: PixMpCobrancaInput, request: Request) -> dict:
     if payer_email:
         body["payer"] = {"email": payer_email}
     try:
-        pagamento = _mp_req(token, "POST", "/v1/payments", body, idempotencia=data.venda_uuid)
+        pagamento = await asyncio.to_thread(_mp_req, token, "POST", "/v1/payments", body,
+                                            idempotencia=data.venda_uuid)
     except _MPErro as e:
         raise HTTPException(status_code=e.status, detail=e.mensagem)
     logger.info("pix_mp_cobranca_created payment_id=%s ref=%s valor=%s",
@@ -466,7 +487,7 @@ async def consultar_cobranca_mp(payment_id: str, request: Request) -> dict:
     token, _mp_user = _mp_config()
     safe_id = urllib.parse.quote(payment_id, safe="")
     try:
-        pagamento = _mp_req(token, "GET", f"/v1/payments/{safe_id}")
+        pagamento = await asyncio.to_thread(_mp_req, token, "GET", f"/v1/payments/{safe_id}")
     except _MPErro as e:
         raise HTTPException(status_code=e.status, detail=e.mensagem)
     return _cobranca_publica(pagamento)
@@ -512,7 +533,7 @@ async def confirmar_venda_mp(payment_id: str, data: PixMpConfirmarInput, request
     _get_user_id(request)
     from vendas import CheckoutRequest, ItemVenda, PagamentoEletronico, checkout
 
-    pagamento, info = verificar_pagamento_mp(payment_id)
+    pagamento, info = await asyncio.to_thread(verificar_pagamento_mp, payment_id)
     req = CheckoutRequest(
         itens=[ItemVenda(**i) for i in data.itens],
         desconto=data.desconto,

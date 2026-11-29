@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -90,6 +91,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# A lista de produtos passa de 400 KB; comprimida cai para ~1/8 e chega mais rápido
+# ao caixa (medido em 29/11/2026: 412 KB por carga da tela do PDV).
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 _ROTAS_PUBLICAS = {
     ("POST", "/api/auth/login"),
@@ -187,7 +192,11 @@ class AtivacaoInput(BaseModel):
 
 @app.get("/api/ativacao/status")
 async def ativacao_status() -> dict:
-    return conta_mod.status(online=False) if db.modo_consulta else conta_mod.status()
+    if db.modo_consulta:
+        return conta_mod.status(online=False)
+    # status() conversa com o painel quando o cache vence (timeout 6 s); rodar fora
+    # do event loop evita segurar as outras rotas do caixa nesse momento.
+    return await asyncio.to_thread(conta_mod.status)
 
 
 @app.post("/api/ativacao")

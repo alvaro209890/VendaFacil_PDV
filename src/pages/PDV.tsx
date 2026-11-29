@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, memo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
   Search, 
@@ -74,6 +74,41 @@ type TentativaPoint = {
 const fmtQtd = (v: number) => Number(v || 0).toLocaleString("pt-BR", { maximumFractionDigits: 3 });
 const passoQtd = (unidade?: string) => ["KG", "G", "LT", "ML"].includes((unidade || "").toUpperCase()) ? 0.1 : 1;
 const parseMoeda = (v: string) => decimalDigitado(v) ?? 0;
+
+type CardGrade = { item: CartItem; produto: Produto; modo: "embalagem" | "unidade" };
+
+// Memoizado: enquanto o carrinho muda (ou o operador digita um código), o card
+// não é redesenhado — só quando o item da grade muda de verdade.
+const CardProduto = memo(function CardProduto({ card, onVender }: {
+  card: CardGrade;
+  onVender: (produto: Produto, modo: "embalagem" | "unidade") => void;
+}) {
+  const p = card.item;
+  const preco = p.preco_venda || p.preco_custo;
+  const baixo = p.estoque <= p.estoque_minimo;
+  return (
+    <motion.button
+      whileHover={{ y: -4, scale: 1.02 }}
+      whileTap={{ scale: 0.95 }}
+      onClick={() => onVender(card.produto, card.modo)}
+      className="group text-left bg-slate-800/40 hover:bg-slate-800/80 border border-slate-700/50 hover:border-brand-500/50 rounded-2xl p-4 transition-all shadow-lg hover:shadow-brand-500/5 flex flex-col h-full"
+    >
+      <div className="flex-1">
+        <p className="text-slate-400 text-[10px] font-bold uppercase tracking-wider mb-1">{p.categoria_nome || "Geral"}</p>
+        <p className="text-white text-sm font-bold leading-snug line-clamp-2">{p.nome}</p>
+      </div>
+      {!!p.vende_por_unidade && <p className="mt-3 text-sm font-bold text-brand-300">{p.modo_venda === 'embalagem' ? `${p.unidade_compra} com ${fmtQtd(p.quantidade_por_embalagem)}` : 'Unidade'}</p>}
+      <div className="mt-4">
+        <p className="text-brand-400 font-black text-lg">{moeda(preco)}</p>
+        {!!p.vende_por_unidade && p.modo_venda === 'embalagem' && p.quantidade_por_embalagem > 0 && <p className="text-slate-400 text-xs">{moeda((preco / p.quantidade_por_embalagem))} cada</p>}
+        <div className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold mt-2 ${baixo ? "bg-amber-500/10 text-amber-500" : "bg-slate-700/30 text-slate-500"}`}>
+          {baixo && <AlertCircle size={10} />}
+          {p.vende_por_unidade && p.modo_venda === 'embalagem' ? `${fmtQtd(Math.floor(p.estoque / (p.quantidade_por_embalagem || 1)))} ${p.unidade_compra} (${fmtQtd(p.estoque)} ${p.unidade})` : `${fmtQtd(p.estoque)} ${p.unidade}`}
+        </div>
+      </div>
+    </motion.button>
+  );
+});
 
 
 export default function PDV() {
@@ -254,13 +289,52 @@ export default function PDV() {
     buscaRef.current?.focus();
   }
 
-  const filtrados = busca
-    ? produtos.filter(
-        (p) =>
-          p.nome.toLowerCase().includes(busca.toLowerCase()) ||
-          (p.codigo_barras.includes(busca) || p.codigo_barras_unidade?.includes(busca))
-      )
-    : produtos;
+  // Grade: os cards são criados UMA vez por lista de produtos e reaproveitados na
+  // busca. Assim o card memoizado não é redesenhado quando o operador digita nem
+  // quando o carrinho muda — era isso que travava o caixa (~1 s por tecla com a
+  // lista cheia, medido em 29/11/2026). Durante o bipe (só dígitos, 6+) a grade
+  // fica parada de propósito.
+  const cardsPorProduto = useMemo(() => {
+    const mapa = new Map<number, CardGrade[]>();
+    for (const produto of produtos) {
+      const lista: CardGrade[] = produto.vende_por_unidade
+        ? [
+            { item: itemCarrinho(produto, "embalagem"), produto, modo: "embalagem" },
+            { item: itemCarrinho(produto, "unidade"), produto, modo: "unidade" },
+          ]
+        : [{ item: itemCarrinho(produto, "unidade"), produto, modo: "unidade" }];
+      mapa.set(produto.id, lista);
+    }
+    return mapa;
+  }, [produtos]);
+
+  const cardsRef = useRef<CardGrade[]>([]);
+  const cards = useMemo(() => {
+    if (/^\d{6,}$/.test(busca)) return cardsRef.current;
+    const termo = busca.toLowerCase();
+    const base = busca
+      ? produtos.filter(
+          (p) =>
+            p.nome.toLowerCase().includes(termo) ||
+            p.codigo_barras.includes(busca) ||
+            !!p.codigo_barras_unidade?.includes(busca)
+        )
+      : produtos;
+    const lista: CardGrade[] = [];
+    for (const produto of base) {
+      const doProduto = cardsPorProduto.get(produto.id);
+      if (doProduto) lista.push(...doProduto);
+    }
+    cardsRef.current = lista;
+    return lista;
+  }, [produtos, busca, cardsPorProduto]);
+
+  // Callback estável: os cards memoizados não são redesenhados quando o carrinho muda.
+  const venderRef = useRef(venderOuCompletar);
+  useLayoutEffect(() => { venderRef.current = venderOuCompletar; });
+  const aoVender = useCallback((produto: Produto, modo: "embalagem" | "unidade") => {
+    venderRef.current(produto, modo);
+  }, []);
 
   const buscaRef = useRef<HTMLInputElement>(null);
   const descontoRef = useRef<HTMLInputElement>(null);
@@ -1196,7 +1270,7 @@ export default function PDV() {
 
         {/* Grade de produtos */}
         <div data-testid="grade-produtos" className="flex-1 overflow-y-auto rounded-2xl bg-slate-900/30 backdrop-blur-sm border border-slate-800/50 p-4 max-h-[50dvh] lg:max-h-none">
-          {filtrados.length === 0 ? (
+          {cards.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center p-8">
               <Mascote estado="pensando" frase={busca ? "Não encontrei nada..." : "Cadastre alguns produtos!"} />
               <p className="text-slate-500 text-sm mt-4">
@@ -1205,38 +1279,9 @@ export default function PDV() {
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-              <AnimatePresence mode="popLayout">
-                {filtrados.flatMap((produto) => (produto.vende_por_unidade ? [itemCarrinho(produto, 'embalagem'), itemCarrinho(produto, 'unidade')] : [itemCarrinho(produto)]).map((p) => {
-                  const preco = p.preco_venda || p.preco_custo;
-                  const baixo = p.estoque <= p.estoque_minimo;
-                  return (
-                    <motion.button
-                      layout
-                      initial={{ opacity: 0, scale: 0.9 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      whileHover={{ y: -4, scale: 1.02 }}
-                      whileTap={{ scale: 0.95 }}
-                      key={linhaCarrinho(p)}
-                      onClick={() => venderOuCompletar(produto, p.modo_venda)}
-                      className="group text-left bg-slate-800/40 hover:bg-slate-800/80 border border-slate-700/50 hover:border-brand-500/50 rounded-2xl p-4 transition-all shadow-lg hover:shadow-brand-500/5 flex flex-col h-full"
-                    >
-                      <div className="flex-1">
-                        <p className="text-slate-400 text-[10px] font-bold uppercase tracking-wider mb-1">{p.categoria_nome || "Geral"}</p>
-                        <p className="text-white text-sm font-bold leading-snug line-clamp-2">{p.nome}</p>
-                      </div>
-                      {!!p.vende_por_unidade && <p className="mt-3 text-sm font-bold text-brand-300">{p.modo_venda === 'embalagem' ? `${p.unidade_compra} com ${fmtQtd(p.quantidade_por_embalagem)}` : 'Unidade'}</p>}
-                      <div className="mt-4">
-                        <p className="text-brand-400 font-black text-lg">{moeda(preco)}</p>
-                        {!!p.vende_por_unidade && p.modo_venda === 'embalagem' && p.quantidade_por_embalagem > 0 && <p className="text-slate-400 text-xs">{moeda((preco / p.quantidade_por_embalagem))} cada</p>}
-                        <div className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold mt-2 ${baixo ? "bg-amber-500/10 text-amber-500" : "bg-slate-700/30 text-slate-500"}`}>
-                          {baixo && <AlertCircle size={10} />}
-                          {p.vende_por_unidade && p.modo_venda === 'embalagem' ? `${fmtQtd(Math.floor(p.estoque / (p.quantidade_por_embalagem || 1)))} ${p.unidade_compra} (${fmtQtd(p.estoque)} ${p.unidade})` : `${fmtQtd(p.estoque)} ${p.unidade}`}
-                        </div>
-                      </div>
-                    </motion.button>
-                  );
-                }))}
-              </AnimatePresence>
+              {cards.map((card) => (
+                <CardProduto key={linhaCarrinho(card.item)} card={card} onVender={aoVender} />
+              ))}
             </div>
           )}
         </div>

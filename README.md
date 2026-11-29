@@ -3,6 +3,10 @@
 Sistema de **Ponto de Venda (PDV)** para mercadinhos e pequenos comércios,
 distribuído como **executável único (.exe)** com controle central de licenças.
 
+**1.0.47 — caixa rápido no bipe e na busca.** A grade não é mais redesenhada a cada
+tecla, o bipe não filtra a lista e o PIX do Mercado Pago não segura o servidor.
+[Atualização, medição e hashes](docs/ATUALIZACAO_1.0.47.md).
+
 **1.0.46 — quantidade antes do bipe com Shift.** Na venda, pressione Shift, digite a
 quantidade, confirme com Enter e bipe o produto. [Atalhos do caixa](docs/MANUAL.md#atalhos-do-caixa).
 
