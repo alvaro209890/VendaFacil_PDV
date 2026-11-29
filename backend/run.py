@@ -129,6 +129,59 @@ def _vigiar_heartbeat(servidor: uvicorn.Server, parar: threading.Event) -> None:
             return
 
 
+def _janela_aberta() -> bool:
+    """Já existe uma janela do PDV aberta? Evita abrir a segunda no mesmo perfil.
+
+    Sem isso, clicar no atalho com o app no ar abria outra janela do Edge sobre o
+    mesmo `edge-caixa`: duas telas, dois heartbeats por ciclo e o operador sem saber
+    em qual está vendendo (medido em 25/11/2026 e de novo em 29/11/2026).
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        consulta = (
+            "(Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | "
+            "Where-Object { $_.CommandLine -like '*--app=http://127.0.0.1:*' }).Count"
+        )
+        saida = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", consulta],
+            capture_output=True, text=True, timeout=10,
+            creationflags=0x08000000,  # CREATE_NO_WINDOW
+        )
+        return int((saida.stdout or "0").strip() or 0) > 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _fechar_janelas_pdv() -> None:
+    """Fecha janelas antigas do PDV (só as do app) antes de abrir a nova.
+
+    Depois de uma atualização, a janela velha fica numa página de erro e uma nova é
+    aberta: o operador terminava com duas telas e dois heartbeats por ciclo.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        consulta = (
+            "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | "
+            "Where-Object { $_.CommandLine -like '*--app=http://127.0.0.1:*' } | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", consulta],
+            capture_output=True, text=True, timeout=15,
+            creationflags=0x08000000,  # CREATE_NO_WINDOW
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+
+
+def _fechar_e_abrir() -> None:
+    """Uma janela só: fecha as antigas do app e abre a nova já na versão servida."""
+    _fechar_janelas_pdv()
+    _abrir_navegador()
+
+
 def main() -> int:
     _preparar_saida_sem_console()
     abrir = os.environ.get("VENDAFACIL_NO_BROWSER") != "1"
@@ -142,7 +195,7 @@ def main() -> int:
             porta.bind((HOST, PORT))
         except OSError:
             if _instancia_ativa():
-                if abrir:
+                if abrir and not _janela_aberta():
                     _abrir_navegador()
                 return 0
             mensagem = f"Não foi possível abrir a porta {PORT} para o VendaFácil PDV."
@@ -157,7 +210,7 @@ def main() -> int:
             app, host=HOST, port=PORT, log_level="info", log_config=log_config,
         ))
         parar = threading.Event()
-        navegador = threading.Timer(1.5, _abrir_navegador)
+        navegador = threading.Timer(1.5, _fechar_e_abrir)
         if abrir:
             navegador.start()
         if empacotado and abrir and _fechar_sem_navegador():

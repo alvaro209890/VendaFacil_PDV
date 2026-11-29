@@ -8,16 +8,20 @@ let token = '';
 test.beforeAll(async ({ request }) => {
   let login = await request.post(`${api}/api/auth/login`, { data: fixture });
   if (login.status() === 401) {
-    // O registro local fecha depois do primeiro usuário: a conta nova precisa de token.
+    // Banco de teste novo: o primeiro usuário registra sem token. Se a loja já
+    // existe (rodada anterior no mesmo banco), o registro exige a sessão do dono.
     const sessao = await request.post(`${api}/api/auth/login`, {
       data: { usuario: 'e2e-carrinho', nome: 'Teste descartável', senha: 'fixture-e2e-carrinho' },
     });
-    expect(sessao.status()).toBe(200);
-    const { token: adminToken } = await sessao.json();
-    login = await request.post(`${api}/api/auth/registro`, {
-      data: fixture,
-      headers: { Authorization: `Bearer ${adminToken}` },
-    });
+    if (sessao.status() === 200) {
+      const { token: adminToken } = await sessao.json();
+      login = await request.post(`${api}/api/auth/registro`, {
+        data: fixture,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+    } else {
+      login = await request.post(`${api}/api/auth/registro`, { data: fixture });
+    }
   }
   expect(login.status()).toBe(200);
   token = (await login.json()).token;
@@ -54,18 +58,20 @@ test('U08: extrato do cliente mostra o que comprou e exporta PDF', async ({ page
   await page.goto('/login');
   await page.evaluate(t => localStorage.setItem('vf_token', t), token);
   await page.goto('/contas-receber');
-  await expect(page.getByText(`Cliente Extrato ${sufixo}`)).toBeVisible();
+  // O nome aparece na lista e no cabecalho do detalhe: o primeiro ja prova a linha.
+  await expect(page.getByText(`Cliente Extrato ${sufixo}`).first()).toBeVisible();
 
   await page.getByRole('button', { name: 'Extrato', exact: true }).first().click();
-  await expect(page.getByText('Extrato de compras')).toBeVisible();
-  await expect(page.getByText(`COCA EXTRATO ${sufixo}`, { exact: false })).toBeVisible();
-  await expect(page.getByText('Total comprado')).toBeVisible();
-  await expect(page.getByText('Em aberto')).toBeVisible();
-  await expect(page.getByText('30,00').first()).toBeVisible();
+  const extrato = page.getByRole('dialog', { name: 'Extrato de compras' });
+  await expect(extrato).toBeVisible();
+  await expect(extrato.getByText(`COCA EXTRATO ${sufixo}`, { exact: false })).toBeVisible();
+  await expect(extrato.getByText('Total comprado')).toBeVisible();
+  await expect(extrato.getByText('Em aberto', { exact: true })).toBeVisible();
+  await expect(extrato.getByText('30,00').first()).toBeVisible();
 
   // O PDF tem de ser um PDF de verdade: assinatura %PDF e tamanho plausível.
   const esperaDownload = page.waitForEvent('download');
-  await page.getByRole('button', { name: /Baixar PDF/ }).click();
+  await extrato.getByRole('button', { name: /Baixar PDF/ }).click();
   const download = await esperaDownload;
   const caminho = await download.path();
   expect(caminho).toBeTruthy();

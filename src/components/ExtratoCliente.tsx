@@ -84,6 +84,10 @@ export default function ExtratoClienteModal({ clienteId, clienteNome, onFechar }
   return (
     <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[60] p-2 sm:p-4" onClick={onFechar}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Extrato de compras"
+        data-testid="extrato-cliente"
         className="bg-slate-900 rounded-2xl w-full max-w-3xl border border-slate-800 shadow-2xl flex flex-col max-h-[94vh]"
         onClick={(e) => e.stopPropagation()}
       >

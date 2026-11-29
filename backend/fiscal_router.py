@@ -1,4 +1,5 @@
 """Rotas de emissão de NFC-e."""
+import asyncio
 import io
 import zipfile
 
@@ -56,7 +57,11 @@ async def nota_da_venda(venda_id: int, request: Request) -> dict:
 async def emitir(venda_id: int, data: EmitirInput, request: Request) -> dict:
     user_id = _user(request)
     try:
-        return {"nota": fiscal.anexar_qrcode(fiscal.emitir_nfce(venda_id, user_id, cpf=data.cpf_consumidor))}
+        # Transmissão à SEFAZ é bloqueante: fora do event loop para não travar o caixa.
+        nota = await asyncio.to_thread(
+            lambda: fiscal.anexar_qrcode(fiscal.emitir_nfce(venda_id, user_id, cpf=data.cpf_consumidor))
+        )
+        return {"nota": nota}
     except fiscal.FiscalError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -66,7 +71,8 @@ async def emitir(venda_id: int, data: EmitirInput, request: Request) -> dict:
 async def consultar(nota_id: int, request: Request) -> dict:
     _nota_do_usuario(nota_id, _user(request))
     try:
-        return {"nota": fiscal.anexar_qrcode(fiscal.consultar_nfce(nota_id))}
+        nota = await asyncio.to_thread(lambda: fiscal.anexar_qrcode(fiscal.consultar_nfce(nota_id)))
+        return {"nota": nota}
     except fiscal.FiscalError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -75,7 +81,8 @@ async def consultar(nota_id: int, request: Request) -> dict:
 async def cancelar(nota_id: int, data: CancelarInput, request: Request) -> dict:
     _nota_do_usuario(nota_id, _user(request))
     try:
-        return {"nota": fiscal.cancelar_nfce(nota_id, data.justificativa)}
+        nota = await asyncio.to_thread(fiscal.cancelar_nfce, nota_id, data.justificativa)
+        return {"nota": nota}
     except fiscal.FiscalError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -130,7 +137,8 @@ async def nfe_da_venda(venda_id: int, request: Request) -> dict:
 async def emitir_nfe(venda_id: int, data: EmitirNfeInput, request: Request) -> dict:
     user_id = _user(request)
     try:
-        return {"nota": fiscal.emitir_nfe(venda_id, user_id, data.cliente_id)}
+        nota = await asyncio.to_thread(fiscal.emitir_nfe, venda_id, user_id, data.cliente_id)
+        return {"nota": nota}
     except fiscal.FiscalError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -139,6 +147,7 @@ async def emitir_nfe(venda_id: int, data: EmitirNfeInput, request: Request) -> d
 async def consultar_nfe(nota_id: int, request: Request) -> dict:
     _nota_do_usuario(nota_id, _user(request))
     try:
-        return {"nota": fiscal.consultar_nfce(nota_id)}
+        nota = await asyncio.to_thread(fiscal.consultar_nfce, nota_id)
+        return {"nota": nota}
     except fiscal.FiscalError as e:
         raise HTTPException(status_code=400, detail=str(e))

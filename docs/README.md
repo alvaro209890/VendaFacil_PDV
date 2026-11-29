@@ -2,6 +2,8 @@
 
 Índice de toda a documentação, por público.
 
+**1.0.48 — defeitos do caixa corrigidos.** [Atualização e hashes](ATUALIZACAO_1.0.48.md).
+
 **1.0.47 — caixa rápido no bipe e na busca.** [Atualização, medição e hashes](ATUALIZACAO_1.0.47.md).
 
 **1.0.46 — quantidade antes do bipe com Shift.** [Atalhos do caixa](MANUAL.md#atalhos-do-caixa).

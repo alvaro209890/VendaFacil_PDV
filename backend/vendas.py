@@ -1,6 +1,7 @@
 """Vendas / Checkout — VendaFácil PDV"""
 
 import json
+import asyncio
 from typing import Literal
 from uuid import UUID
 
@@ -206,8 +207,11 @@ async def checkout(data: CheckoutRequest, request: Request, *, pix_mp: dict | No
     if data.emitir_nota and venda:
         import fiscal
         try:
-            # Passar o CPF se fornecido
-            nota = fiscal.anexar_qrcode(fiscal.emitir_nfce(venda["id"], user_id, cpf=data.cpf_consumidor))
+            # A transmissão à SEFAZ é bloqueante (rede): roda fora do event loop para
+            # não segurar o caixa enquanto a nota é autorizada (~1 s por venda).
+            nota = await asyncio.to_thread(
+                lambda: fiscal.anexar_qrcode(fiscal.emitir_nfce(venda["id"], user_id, cpf=data.cpf_consumidor))
+            )
         except Exception as e:
             # Não falha a venda se a nota der erro, mas avisa
             return {"venda": venda, "itens": itens_processados, "erro_nota": str(e)}

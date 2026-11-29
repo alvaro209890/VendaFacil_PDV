@@ -465,4 +465,6 @@ async def me(request: Request) -> dict:
     if not payload:
         raise HTTPException(status_code=401, detail="Token inválido ou expirado.")
     usuario = payload.get("usuario") or payload.get("email", "")
-    return {"user": {"id": payload["sub"], "usuario": usuario, "email": usuario, "nome": payload["nome"]}}
+    # Token antigo (sem "nome") não pode derrubar a rota com 500: cai para o usuário.
+    return {"user": {"id": payload["sub"], "usuario": usuario, "email": usuario,
+                     "nome": payload.get("nome") or usuario}}

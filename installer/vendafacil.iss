@@ -17,7 +17,7 @@
 ; ============================================================================
 
 #define AppName "VendaFácil PDV"
-#define AppVersion "1.0.47"
+#define AppVersion "1.0.48"
 #define AppPublisher "SUA EMPRESA LTDA"          ; <-- troque pelo nome/CNPJ da sua empresa
 #define AppURL "https://seudominio.com.br"        ; <-- troque pelo seu site
 #define AppExe "VendaFacilPDV.exe"
@@ -42,7 +42,7 @@ UninstallDisplayIcon={app}\{#AppExe}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
-CloseApplications=yes
+CloseApplications=no
 RestartApplications=no
 CloseApplicationsFilter={#AppExe}
 
@@ -53,7 +53,7 @@ Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortugue
 Name: "desktopicon"; Description: "Criar um atalho na Área de Trabalho"; GroupDescription: "Atalhos:"
 
 [Files]
-Source: "..\dist_exe\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion restartreplace
+Source: "..\dist_exe\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\VendaFácil PDV"; Filename: "{app}\{#AppExe}"
@@ -67,3 +67,16 @@ Filename: "{app}\{#AppExe}"; Description: "Abrir o VendaFácil PDV agora"; Flags
 ; Remove os dados do usuário ao desinstalar? Por padrão NÃO apagamos o banco,
 ; para o lojista não perder as vendas por engano. Para apagar, descomente:
 ; Type: filesandordirs; Name: "{localappdata}\VendaFacilPDV"
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Codigo: Integer;
+begin
+  Result := '';
+  { Fecha o PDV antes de copiar. Sem isso o Windows mantem o .exe em uso, o Inno
+    nao troca o binario e passa a servir a versao velha (deixando is-*.tmp e
+    PendingFileRenameOperations para o proximo boot). Medido em 29/11/2026. }
+  Exec('taskkill.exe', '/F /T /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
+  Sleep(1200);
+end;

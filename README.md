@@ -3,6 +3,10 @@
 Sistema de **Ponto de Venda (PDV)** para mercadinhos e pequenos comércios,
 distribuído como **executável único (.exe)** com controle central de licenças.
 
+**1.0.48 — defeitos do caixa corrigidos.** Venda com NFC-e não segura mais o servidor, o fiscal
+manual idem, o launcher não abre segunda janela e o instalador troca o executável sem depender
+de ninguém fechar o app. [Atualização e hashes](docs/ATUALIZACAO_1.0.48.md).
+
 **1.0.47 — caixa rápido no bipe e na busca.** A grade não é mais redesenhada a cada
 tecla, o bipe não filtra a lista e o PIX do Mercado Pago não segura o servidor.
 [Atualização, medição e hashes](docs/ATUALIZACAO_1.0.47.md).
