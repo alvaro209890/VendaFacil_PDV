@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
 from paths import resource_path
-from auth import router as auth_router, _verificar_jwt
+from auth import router as auth_router, _verificar_jwt, exigir_painel
 import conta as conta_mod
 from pydantic import BaseModel
 from produtos import router as produtos_router
@@ -203,12 +203,14 @@ async def ativar(data: AtivacaoInput) -> dict:
 @app.get("/api/dashboard")
 async def dashboard(request: Request) -> dict:
     user_id = _get_user_id(request)
+    exigir_painel(request, user_id)
     return db.get_dashboard(user_id)
 
 
 @app.get("/api/relatorios/vendas")
 async def relatorio_vendas(request: Request, inicio: str | None = None, fim: str | None = None) -> dict:
     user_id = _get_user_id(request)
+    exigir_painel(request, user_id)
     from datetime import date
     hoje = date.today().isoformat()
     if not inicio:
@@ -223,6 +225,7 @@ async def relatorio_fiscal(request: Request, inicio: str | None = None, fim: str
     """Faturamento segregado por tratamento tributário (ICMS-ST / monofásico),
     para a apuração do Simples Nacional (PGDAS-D) sem bitributação."""
     user_id = _get_user_id(request)
+    exigir_painel(request, user_id)
     from datetime import date
     hoje = date.today().isoformat()
     if not inicio:

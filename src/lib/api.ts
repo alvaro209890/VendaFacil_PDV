@@ -17,6 +17,30 @@ export function clearToken() {
   localStorage.removeItem("vf_token");
 }
 
+// ── Sessão do painel do dono (Dashboard/Relatórios) ──
+// Fica em sessionStorage: some ao fechar a janela e expira em minutos no backend.
+
+const PAINEL_TOKEN_KEY = "vf_painel_token";
+const PAINEL_EXP_KEY = "vf_painel_exp";
+
+export function getPainelToken(): string {
+  return sessionStorage.getItem(PAINEL_TOKEN_KEY) || "";
+}
+
+export function getPainelExpiraEm(): number {
+  return Number(sessionStorage.getItem(PAINEL_EXP_KEY) || 0);
+}
+
+export function setPainelSessao(token: string, expiraEm: number) {
+  sessionStorage.setItem(PAINEL_TOKEN_KEY, token);
+  sessionStorage.setItem(PAINEL_EXP_KEY, String(expiraEm));
+}
+
+export function clearPainelSessao() {
+  sessionStorage.removeItem(PAINEL_TOKEN_KEY);
+  sessionStorage.removeItem(PAINEL_EXP_KEY);
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly codigo?: string;
@@ -35,6 +59,8 @@ async function request(path: string, options: RequestInit = {}) {
     ...(options.headers as Record<string, string>),
   };
   if (token) headers["Authorization"] = `Bearer ${token}`;
+  const painelToken = getPainelToken();
+  if (painelToken) headers["X-Painel-Token"] = painelToken;
 
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
   const data = await readJson(res);
@@ -798,6 +824,38 @@ export interface DashboardData {
 
 export function getDashboard(): Promise<DashboardData> {
   return request("/api/dashboard");
+}
+
+// ── Senha do painel do dono ──
+
+export interface PainelStatus {
+  protegido: boolean;
+  liberado: boolean;
+  expira_em: number | null;
+}
+
+export interface PainelEntrada {
+  token: string;
+  expira_em: number;
+  minutos: number;
+}
+
+export function statusPainel(): Promise<PainelStatus> {
+  return request("/api/auth/painel/status");
+}
+
+export function entrarPainel(senha: string): Promise<PainelEntrada> {
+  return request("/api/auth/painel/entrar", {
+    method: "POST",
+    body: JSON.stringify({ senha }),
+  });
+}
+
+export function definirSenhaPainel(senha: string, senhaAtual?: string): Promise<{ ok: boolean }> {
+  return request("/api/auth/painel/senha", {
+    method: "PUT",
+    body: JSON.stringify({ senha, senha_atual: senhaAtual || null }),
+  });
 }
 
 // ── Relatórios ──

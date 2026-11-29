@@ -32,6 +32,20 @@ Na tela **Produtos**, clique **Como importar XML? Assista ao vídeo**, ou abra
 internet. Use os botões abaixo do vídeo para ir direto a um assunto; também
 pode pausar, abrir em tela cheia ou baixar para guardar.
 
+### Painel do dono com senha própria — 1.0.43
+
+O **Dashboard** e os **Relatórios** mostram faturamento, lucro e as últimas
+vendas. A partir da 1.0.43 eles pedem a **senha do painel**, separada da senha
+de entrada do PDV.
+
+- O caixa não precisa dela: vender, produtos, clientes, caixa, fiscal e backup
+  continuam iguais.
+- Ao acertar, o painel fica liberado por **10 minutos**; o botão **Bloquear**
+  encerra na hora, e fechar a janela do PDV também faz pedir de novo.
+- Cinco tentativas erradas seguidas geram espera crescente (30 s, 1 min, 2 min…).
+- A senha fica gravada só como hash no banco (`config_loja`), nunca em texto.
+- Para trocar a senha, o suporte pede a senha atual e grava a nova.
+
 ### Dashboard e leitor USB — 1.0.20
 
 Clique em **Alertas Estoque** para abrir os produtos ativos com estoque menor

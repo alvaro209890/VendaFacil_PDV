@@ -464,10 +464,21 @@ class Database:
                 pix_chave TEXT DEFAULT '',
                 pix_nome TEXT DEFAULT '',
                 pix_cidade TEXT DEFAULT '',
+                dashboard_senha_hash TEXT DEFAULT '',
+                dashboard_senha_em TEXT DEFAULT '',
                 atualizado_em TEXT
             );
             """
         )
+
+        lcols = {r["name"] for r in self._conn.execute("PRAGMA table_info(config_loja)")}
+        for col, ddl in {
+            # Senha própria do Dashboard/Relatórios (hash PBKDF2; nunca a senha em claro).
+            "dashboard_senha_hash": "TEXT DEFAULT ''",
+            "dashboard_senha_em": "TEXT DEFAULT ''",
+        }.items():
+            if col not in lcols:
+                self._conn.execute(f"ALTER TABLE config_loja ADD COLUMN {col} {ddl}")
 
         fcols = {r["name"] for r in self._conn.execute("PRAGMA table_info(config_fiscal)")}
         fiscal_cols = {
@@ -725,6 +736,18 @@ class Database:
                     list(dados.values()) + [agora],
                 )
         return self.get_config_loja()
+
+    def set_dashboard_senha(self, senha_hash: str, agora: str | None = None) -> None:
+        """Grava (ou apaga, com hash vazio) a senha do painel do dono."""
+        momento = agora or datetime.now(timezone.utc).isoformat()
+        with self._lock, self._conn:
+            if not self._conn.execute("SELECT 1 FROM config_loja WHERE id = 1").fetchone():
+                self._conn.execute("INSERT INTO config_loja (id) VALUES (1)")
+            self._conn.execute(
+                "UPDATE config_loja SET dashboard_senha_hash = ?, dashboard_senha_em = ?, "
+                "atualizado_em = ? WHERE id = 1",
+                (senha_hash, momento, momento),
+            )
 
     def consumir_numero_fiscal(self, modelo: str = "65") -> tuple[int, int]:
         """Reserva o próximo número/série por modelo fiscal."""

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, Navigate, NavLink, useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import PrivateRoute from "./components/PrivateRoute";
+import DashboardGate from "./components/DashboardGate";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import PDV from "./pages/PDV";
@@ -265,7 +266,7 @@ export default function App() {
             <PrivateRoute>
               <Layout modoConsulta={modoConsulta}>
                 <Routes>
-                  <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/dashboard" element={<DashboardGate><Dashboard /></DashboardGate>} />
                   <Route path="/pdv" element={modoConsulta ? <Navigate to="/vendas" replace /> : <PDV />} />
                   <Route path="/produtos" element={<Produtos />} />
                   <Route path="/categorias" element={<Categorias />} />
@@ -279,7 +280,7 @@ export default function App() {
                   <Route path="/backup" element={<Backup />} />
                   <Route path="/diagnostico" element={<Diagnostico />} />
                   <Route path="/manual" element={<Manual />} />
-                  <Route path="/relatorios" element={<Relatorios />} />
+                  <Route path="/relatorios" element={<DashboardGate><Relatorios /></DashboardGate>} />
                   <Route path="*" element={<Navigate to="/pdv" replace />} />
                 </Routes>
               </Layout>

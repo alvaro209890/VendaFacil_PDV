@@ -129,6 +129,18 @@ const sections: HelpSection[] = [
     ],
   },
   {
+    id: "painel",
+    titulo: "Painel do dono — senha própria (1.0.43)",
+    texto: "O Dashboard e os Relatórios mostram faturamento e lucro; por isso pedem uma senha separada da conta da loja.",
+    itens: [
+      "Ao abrir Dashboard (ou Relatórios), o sistema pede a senha do painel. Ela não é a mesma senha de entrada do PDV.",
+      "O caixa continua funcionando sem essa senha: vender, produtos, clientes, caixa, fiscal e backup não pedem nada.",
+      "Depois de acertar a senha, o painel fica liberado por 10 minutos. O botão Bloquear encerra na hora; ao fechar a janela do PDV, também volta a pedir.",
+      "Cinco tentativas erradas seguidas colocam uma espera crescente para tentar de novo.",
+      "Para trocar a senha, chame o suporte: a troca pede a senha atual e grava só o hash, nunca a senha em texto.",
+    ],
+  },
+  {
     id: "produtos",
     titulo: "Produtos e Estoque — unidade, caixa e alteração de preços (1.0.24)",
     texto: "Separe a contagem da nota da forma de venda. Bebida láctea com 54 UN na nota entra como 54 unidades, mesmo chegando em caixas.",
