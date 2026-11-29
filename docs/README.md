@@ -2,10 +2,10 @@
 
 Índice de toda a documentação, por público.
 
-**Entrega atual — 1.0.44 instalada no James.** Senha própria no Dashboard e nos Relatórios.
-Em Contas a Receber, acerto total ou parcial do fiado por cliente.
-[O que mudou, hashes e validação](ATUALIZACAO_1.0.44.md).
+**Entrega atual — 1.0.45 instalada no James.** Acerto mensal com PIX, filtros e
+histórico com autoria. [O que mudou, hashes e validação](ATUALIZACAO_1.0.45.md).
 
+Anterior: [senha do painel e acerto por cliente, 1.0.44](ATUALIZACAO_1.0.44.md).
 Anterior: [cadastro fiscal, 1.0.40](ATUALIZACAO_1.0.40.md).
 Anterior: [extrato de compras por cliente, 1.0.39](ATUALIZACAO_1.0.39.md).
 Anterior: [recibo imprime direto, 1.0.35](ATUALIZACAO_1.0.35.md).

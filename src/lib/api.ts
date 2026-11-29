@@ -536,6 +536,7 @@ export function removerCliente(id: number): Promise<{ ok: boolean }> {
 // ── Contas a Receber ──
 
 export interface PagamentoFiado {
+  autorizado_por?: string | null;
   id: number;
   user_id: number;
   conta_id: number;
@@ -558,6 +559,7 @@ export interface ContaReceber {
   status: string;
   observacao: string;
   criado_em: string;
+  mes_origem: string | null;
   pagamentos?: PagamentoFiado[];
   cobranca_pendente?: CobrancaFiado | null;
   pix_pendentes?: PixFiado[];
@@ -589,7 +591,7 @@ export function criarContaReceber(data: ContaReceberInput): Promise<{ conta: Con
 export type FormaRecebimento = 'dinheiro' | 'pix' | 'debito' | 'credito';
 export const FORMAS_RECEBIMENTO = { dinheiro: 'Dinheiro', pix: 'PIX', debito: 'Débito', credito: 'Crédito' };
 
-export function pagarContaReceber(id: number, data: { valor: number; forma: FormaRecebimento; referencia: string }): Promise<{ conta: ContaReceber }> {
+export function pagarContaReceber(id: number, data: { valor: number; forma: FormaRecebimento; referencia: string; senha?: string }): Promise<{ conta: ContaReceber }> {
   return request(`/api/contas-receber/${id}/pagar`, {
     method: "POST",
     body: JSON.stringify(data),
@@ -599,6 +601,8 @@ export function pagarContaReceber(id: number, data: { valor: number; forma: Form
 export interface AcertoClienteResultado {
   cliente_id: number;
   cliente_nome: string | null;
+  mes: string | null;
+  autorizado_por: string | null;
   valor: number;
   aplicado: number;
   quitadas: number;
@@ -607,15 +611,50 @@ export interface AcertoClienteResultado {
   referencia: string;
 }
 
-/** Acerta o saldo do cliente (todo ou parcial), da conta mais antiga para a mais nova. */
-export function acertarContasCliente(
-  clienteId: number,
-  valor: number,
-  forma: FormaRecebimento,
-): Promise<AcertoClienteResultado> {
+interface AcertoClienteInput {
+  mes: string;
+  valor: number;
+  forma: FormaRecebimento;
+  quitar: boolean;
+  referencia: string;
+  senha?: string;
+}
+
+export function acertarContasCliente(clienteId: number, data: AcertoClienteInput): Promise<AcertoClienteResultado> {
   return request(`/api/contas-receber/clientes/${clienteId}/acertar`, {
     method: "POST",
-    body: JSON.stringify({ valor, forma }),
+    body: JSON.stringify(data),
+  });
+}
+
+export function gerarPixAcerto(clienteId: number, data: AcertoClienteInput): Promise<{ pix: PixQrCodeResponse }> {
+  return request(`/api/contas-receber/clientes/${clienteId}/pix`, {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export interface StatusSenhaRecebimentos {
+  protegido: boolean;
+  painel_protegido: boolean;
+  titular: string;
+  operador: string;
+}
+
+export function statusSenhaRecebimentos(): Promise<StatusSenhaRecebimentos> {
+  return request("/api/auth/recebimentos/status");
+}
+
+export function definirSenhaRecebimentos(data: {
+  titular: string;
+  operador: string;
+  senha_titular?: string;
+  senha_operador: string;
+  senha_atual?: string;
+}): Promise<StatusSenhaRecebimentos> {
+  return request("/api/auth/recebimentos/senha", {
+    method: "PUT",
+    body: JSON.stringify(data),
   });
 }
 
@@ -633,8 +672,8 @@ export interface PixFiado extends PixQrCodeResponse {
   criado_em: string;
 }
 
-export function gerarPixFiado(id: number, valor: number): Promise<{ pix: PixFiado }> {
-  return request(`/api/contas-receber/${id}/pix`, { method: 'POST', body: JSON.stringify({ valor }) });
+export function gerarPixFiado(id: number, valor: number, senha?: string): Promise<{ pix: PixFiado }> {
+  return request(`/api/contas-receber/${id}/pix`, { method: 'POST', body: JSON.stringify({ valor, senha }) });
 }
 
 export interface ResultadoCobrancaFiado {
@@ -643,8 +682,8 @@ export interface ResultadoCobrancaFiado {
   conta: ContaReceber;
 }
 
-export function criarCobrancaFiado(id: number, valor: number, forma: FormaRecebimento, referencia: string): Promise<ResultadoCobrancaFiado> {
-  return request(`/api/contas-receber/${id}/cobrancas`, { method: 'POST', body: JSON.stringify({ valor, forma, referencia }) });
+export function criarCobrancaFiado(id: number, valor: number, forma: FormaRecebimento, referencia: string, senha?: string): Promise<ResultadoCobrancaFiado> {
+  return request(`/api/contas-receber/${id}/cobrancas`, { method: 'POST', body: JSON.stringify({ valor, forma, referencia, senha }) });
 }
 
 export function consultarCobrancaFiado(id: number, cobranca: string): Promise<ResultadoCobrancaFiado> {
@@ -853,6 +892,7 @@ export function getDashboard(): Promise<DashboardData> {
 
 export interface PainelStatus {
   protegido: boolean;
+  pedir_ao_abrir?: boolean;
   liberado: boolean;
   expira_em: number | null;
 }

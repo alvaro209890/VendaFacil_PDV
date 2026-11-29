@@ -32,21 +32,22 @@ Na tela **Produtos**, clique **Como importar XML? Assista ao vídeo**, ou abra
 internet. Use os botões abaixo do vídeo para ir direto a um assunto; também
 pode pausar, abrir em tela cheia ou baixar para guardar.
 
-### Acertar a dívida de um cliente — 1.0.44
+### Acerto mensal e autorização de recebimentos — 1.0.45
 
-Em **Contas a Receber**, a lista **Acertar por cliente** mostra o total que cada
-cliente deve e quantas contas estão em aberto. Clique em **Acertar** para
-receber **todo o saldo ou uma parte**.
+Em **Contas a Receber**, filtre por cliente, mês, situação, forma recebida ou
+pessoa que autorizou. Clique em **Acertar mês** ao lado do cliente e escolha o
+mês da compra ou do lançamento.
 
-- O campo já vem com o total; troque pelo valor que o cliente pagou.
-- Escolha a forma recebida (dinheiro, PIX, débito ou crédito).
-- O valor é distribuído da conta **mais antiga** para a mais nova. Exemplo:
-  devia R$ 60 (contas de 10, 20 e 30) e pagou R$ 25 → a de 10 fecha, a de 20
-  fica com 5 e a de 30 continua inteira; o saldo restante aparece no fim.
-- Se alguma conta tiver cobrança pendente na maquininha, o acerto é recusado
-  até consultar ou cancelar essa cobrança.
-- Dinheiro entra no caixa aberto; cada parcela fica no histórico da conta com a
-  forma escolhida.
+- **Quitar mês** preenche o saldo em aberto do mês escolhido. **Acerto parcial**
+  permite digitar o valor recebido e desconta das contas mais antigas daquele mês.
+- Em **Como receber**, escolha dinheiro ou uma forma já recebida. Para enviar PIX,
+  selecione **Gerar PIX com QR Code e copia e cola**, autorize com sua senha e
+  compartilhe o código. Confira o crédito e autorize a baixa em seguida.
+- Cada recebimento mostra, no histórico, o nome de quem usou a senha. Na Point,
+  o sistema registra quem autorizou a cobrança, mesmo se ela for aprovada depois.
+- Em **Senhas de recebimentos**, o titular define as duas pessoas e as credenciais.
+  A senha do titular também abre Dashboard e Relatórios. A senha da segunda
+  pessoa autoriza recebimentos.
 
 ### Painel do dono com senha própria — 1.0.43
 

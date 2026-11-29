@@ -282,3 +282,27 @@ def test_conta_de_outro_usuario_nao_consulta_nem_cancela_cobranca(fiado):
     assert api.delete(base, headers=h).status_code == 404
     assert api.post(f'/api/contas-receber/{conta}/cobrancas', headers=h,
                     json={'valor': 30, 'forma': 'debito', 'referencia': str(uuid4())}).status_code == 404
+
+
+def test_point_preserva_pessoa_que_autorizou_quando_concilia_depois(fiado, monkeypatch):
+    import auth
+
+    api, local, user, conta, headers, point = fiado
+    monkeypatch.setattr(auth, "db", local)
+    eliza = 'Eliza#Teste!2026'
+    local.set_autorizadores_recebimentos(
+        'James QA', 'Eliza QA', auth._hash_senha('James#Teste!2026'), auth._hash_senha(eliza), ('', ''), 'agora',
+    )
+    rota = f'/api/contas-receber/{conta}/cobrancas'
+    dados = {'valor': 30, 'forma': 'debito', 'referencia': str(uuid4())}
+    assert api.post(rota, headers=headers, json=dados).status_code == 403
+    criada = api.post(rota, headers=headers, json={**dados, 'senha': eliza})
+    assert criada.status_code == 200, criada.text
+    assert criada.json()['cobranca']['autorizado_por'] == 'Eliza QA'
+    assert not local.get_conta_receber(conta, user)['pagamentos']
+    aprovar(point)
+    for _ in range(2):
+        assert consultar(fiado, criada.json()['cobranca']['id']).status_code == 200
+    pagamentos = local.get_conta_receber(conta, user)['pagamentos']
+    assert len(pagamentos) == 1
+    assert pagamentos[0]['autorizado_por'] == 'Eliza QA'

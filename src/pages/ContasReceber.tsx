@@ -3,6 +3,7 @@ import { lerNumeroPtBr, moeda } from "../lib/numeros";
 import CampoData from "../components/CampoData";
 import ReceberFiadoModal from "../components/ReceberFiadoModal";
 import AcertarClienteModal from "../components/AcertarClienteModal";
+import ConfigurarSenhaRecebimentos from "../components/ConfigurarSenhaRecebimentos";
 import ExtratoClienteModal from "../components/ExtratoCliente";
 import { FORMAS_RECEBIMENTO } from "../lib/api";
 import type { FormaRecebimento, PixFiado } from "../lib/api";
@@ -13,11 +14,14 @@ import {
   cancelarContaReceber,
   obterContaReceber,
   listarClientes,
+  statusSenhaRecebimentos,
+  type StatusSenhaRecebimentos,
   type ContaReceber,
   type Cliente,
 } from "../lib/api";
 
 const STATUS_LABELS: Record<string, string> = {
+  aberto: "Em aberto",
   pendente: "Pendente",
   parcial: "Parcial",
   pago: "Pago",
@@ -31,11 +35,20 @@ const STATUS_COLORS: Record<string, string> = {
   cancelado: "bg-slate-800 text-slate-500 border-slate-700",
 };
 
+const filtroCampo = "w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-brand-500 focus:outline-none";
+const mesFormat = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
+
 export default function ContasReceber() {
   const [contas, setContas] = useState<ContaReceber[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filtro, setFiltro] = useState<string>("pendente");
+  const [filtro, setFiltro] = useState("aberto");
+  const [busca, setBusca] = useState("");
+  const [mes, setMes] = useState("");
+  const [formaFiltro, setFormaFiltro] = useState("");
+  const [autorFiltro, setAutorFiltro] = useState("");
+  const [statusSenha, setStatusSenha] = useState<StatusSenhaRecebimentos | null>(null);
+  const [configurandoSenha, setConfigurandoSenha] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [recebendo, setRecebendo] = useState<ContaReceber | null>(null);
   const [acertando, setAcertando] = useState<{ id: number; nome: string; contas: ContaReceber[] } | null>(null);
@@ -53,12 +66,14 @@ export default function ContasReceber() {
     try {
       // Sempre todas: o filtro é aplicado na tela e a seção "Acertar por cliente"
       // precisa do saldo completo, independente do filtro escolhido.
-      const [data, cli] = await Promise.all([
+      const [data, cli, protecao] = await Promise.all([
         listarContasReceber(),
         listarClientes(),
+        statusSenhaRecebimentos().catch(() => null),
       ]);
       setContas(data.contas);
       setClientes(cli.clientes);
+      setStatusSenha(protecao);
     } catch {
       // silent
     } finally {
@@ -128,16 +143,28 @@ export default function ContasReceber() {
     }
   }
 
-  const contasExibidas = filtro ? contas.filter((c) => c.status === filtro) : contas;
+  const meses = [...new Set(contas.flatMap((c) => c.mes_origem ? [c.mes_origem] : []))].sort().reverse();
+  const autores = [...new Set(contas.flatMap((c) =>
+    c.pagamentos?.flatMap((p) => p.autorizado_por ? [p.autorizado_por] : []) || []
+  ))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const nomeBuscado = busca.trim().toLocaleLowerCase("pt-BR");
+  const contasDoCliente = contas.filter((c) => !nomeBuscado || (c.cliente_nome || "Sem cliente").toLocaleLowerCase("pt-BR").includes(nomeBuscado));
+  const contasDoMes = contasDoCliente.filter((c) => !mes || c.mes_origem === mes);
+  const contasExibidas = contasDoMes.filter((c) => {
+    const situacao = !filtro || c.status === filtro || (filtro === "aberto" && c.valor_pendente > 0 && c.status !== "cancelado");
+    return situacao && ((!formaFiltro && !autorFiltro) || c.pagamentos?.some((p) =>
+      (!formaFiltro || p.forma === formaFiltro) && (!autorFiltro || p.autorizado_por === autorFiltro)
+    ));
+  });
 
-  const totalPendente = contas
+  const totalPendente = contasDoMes
     .filter((c) => c.status === "pendente" || c.status === "parcial")
     .reduce((acc, c) => acc + c.valor_pendente, 0);
 
   const porCliente = useMemo(() => {
     const mapa = new Map<number, { id: number; nome: string; contas: ContaReceber[]; total: number }>();
     for (const c of contas) {
-      if (!c.cliente_id || (c.status !== "pendente" && c.status !== "parcial") || c.valor_pendente <= 0) continue;
+      if (!c.cliente_id || !c.mes_origem || (c.status !== "pendente" && c.status !== "parcial") || c.valor_pendente <= 0) continue;
       const atual = mapa.get(c.cliente_id) ?? {
         id: c.cliente_id,
         nome: c.cliente_nome || `Cliente #${c.cliente_id}`,
@@ -150,6 +177,12 @@ export default function ContasReceber() {
     }
     return [...mapa.values()].sort((a, b) => b.total - a.total);
   }, [contas]);
+  const grupos = porCliente.flatMap((c) => {
+    if (nomeBuscado && !c.nome.toLocaleLowerCase("pt-BR").includes(nomeBuscado)) return [];
+    const doMes = c.contas.filter((conta) => !mes || conta.mes_origem === mes);
+    if (!doMes.length) return [];
+    return [{ ...c, numContas: doMes.length, total: doMes.reduce((soma, conta) => soma + conta.valor_pendente, 0) }];
+  }).sort((a, b) => b.total - a.total);
 
   if (loading) {
     return (
@@ -168,12 +201,21 @@ export default function ContasReceber() {
             Pendente: <span className="text-brand-400 font-medium">{moeda(totalPendente)}</span>
           </p>
         </div>
-        <button
-          onClick={() => { resetForm(); setShowModal(true); }}
-          className="px-3 sm:px-4 py-1.5 sm:py-2 bg-brand-600 hover:bg-brand-500 text-white rounded-lg text-xs sm:text-sm font-medium transition-colors active:scale-95 shrink-0"
-        >
-          + Nova
-        </button>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            onClick={() => setConfigurandoSenha(true)}
+            disabled={!statusSenha}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            Senhas de recebimentos
+          </button>
+          <button
+            onClick={() => { resetForm(); setShowModal(true); }}
+            className="shrink-0 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-500 sm:px-4 sm:py-2"
+          >
+            + Nova
+          </button>
+        </div>
       </div>
 
       {msg && (
@@ -182,14 +224,41 @@ export default function ContasReceber() {
         </div>
       )}
 
-      {porCliente.length > 0 && (
+      <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3 sm:grid-cols-2 lg:grid-cols-4">
+        <label className="space-y-1 text-xs font-medium text-slate-300">
+          Cliente
+          <input value={busca} onChange={(e) => setBusca(e.target.value)} type="search" placeholder="Buscar pelo nome" className={filtroCampo} />
+        </label>
+        <label className="space-y-1 text-xs font-medium text-slate-300">
+          Mês da compra ou do lançamento
+          <select value={mes} onChange={(e) => setMes(e.target.value)} className={filtroCampo}>
+            <option value="">Todos os meses</option>
+            {meses.map((m) => <option key={m} value={m}>{mesFormat.format(new Date(`${m}-01T12:00:00Z`))}</option>)}
+          </select>
+        </label>
+        <label className="space-y-1 text-xs font-medium text-slate-300">
+          Forma recebida
+          <select value={formaFiltro} onChange={(e) => setFormaFiltro(e.target.value)} className={filtroCampo}>
+            <option value="">Todas as formas</option>
+            {Object.entries(FORMAS_RECEBIMENTO).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+        <label className="space-y-1 text-xs font-medium text-slate-300">
+          Autorizado por
+          <select value={autorFiltro} onChange={(e) => setAutorFiltro(e.target.value)} className={filtroCampo}>
+            <option value="">Todas as pessoas</option>
+            {autores.map((autor) => <option key={autor} value={autor}>{autor}</option>)}
+          </select>
+        </label>
+      </div>
+
+      {grupos.length > 0 && (
         <section className="rounded-xl border border-slate-800 bg-slate-900 p-3 sm:p-4">
           <div className="mb-3 flex items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-white">Acertar por cliente</h2>
-            <span className="text-2xs font-black uppercase tracking-wider text-slate-500">Todo ou parcial</span>
           </div>
           <div className="grid gap-2">
-            {porCliente.map((c) => (
+            {grupos.map((c) => (
               <div
                 key={c.id}
                 className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-800/40 px-3 py-2"
@@ -197,7 +266,7 @@ export default function ContasReceber() {
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-white">{c.nome}</p>
                   <p className="text-2xs text-slate-500">
-                    {c.contas.length} conta{c.contas.length === 1 ? "" : "s"} em aberto
+                    {c.numContas} conta{c.numContas === 1 ? "" : "s"} em aberto
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
@@ -206,7 +275,7 @@ export default function ContasReceber() {
                     onClick={() => setAcertando({ id: c.id, nome: c.nome, contas: c.contas })}
                     className="rounded-lg bg-green-900/30 px-3 py-1.5 text-2xs font-medium text-green-400 transition-colors hover:bg-green-900/50 active:scale-95 sm:text-xs"
                   >
-                    Acertar
+                    Acertar mês
                   </button>
                 </div>
               </div>
@@ -217,10 +286,11 @@ export default function ContasReceber() {
 
       {/* Filtros */}
       <div className="flex gap-1.5 sm:gap-2 overflow-x-auto pb-1 -mx-1 px-1">
-        {["", "pendente", "parcial", "pago", "cancelado"].map((s) => (
+        {["aberto", "", "pendente", "parcial", "pago", "cancelado"].map((s) => (
           <button
             key={s}
             onClick={() => setFiltro(s)}
+            aria-pressed={filtro === s}
             className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-2xs sm:text-xs font-medium whitespace-nowrap transition-colors active:scale-95 ${
               filtro === s
                 ? "bg-brand-600/20 text-brand-400 border border-brand-600/30"
@@ -305,6 +375,7 @@ export default function ContasReceber() {
                   {c.pagamentos.map((p) => (
                     <p key={p.id} className="text-xs text-slate-400">
                       {p.criado_em} · {FORMAS_RECEBIMENTO[p.forma as FormaRecebimento] || p.forma} · {moeda(p.valor)}
+                      {p.autorizado_por && <span className="font-medium text-slate-300"> · Autorizado por {p.autorizado_por}</span>}
                       {p.payment_id && <span className="text-slate-500"> · Point #{p.payment_id}</span>}
                     </p>
                   ))}
@@ -370,11 +441,21 @@ export default function ContasReceber() {
         <ExtratoClienteModal clienteId={extratoDe.id} clienteNome={extratoDe.nome} onFechar={() => setExtratoDe(null)} />
       )}
 
-      {recebendo && <ReceberFiadoModal conta={recebendo} pixSalvo={pixSalvo} onFechar={() => { setRecebendo(null); void carregar(); }} onConcluido={pagamentoConcluido} />}
+      {configurandoSenha && statusSenha && (
+        <ConfigurarSenhaRecebimentos status={statusSenha} onFechar={() => setConfigurandoSenha(false)}
+          onConcluido={(status) => {
+            setStatusSenha(status);
+            setConfigurandoSenha(false);
+            setMsg({ tipo: "ok", texto: "Senhas de recebimentos ativas." });
+          }} />
+      )}
+      {recebendo && <ReceberFiadoModal conta={recebendo} exigeSenha={statusSenha?.protegido ?? true} pixSalvo={pixSalvo} onFechar={() => { setRecebendo(null); void carregar(); }} onConcluido={pagamentoConcluido} />}
       {acertando && (
         <AcertarClienteModal
           cliente={{ id: acertando.id, nome: acertando.nome }}
           contas={acertando.contas}
+          mesInicial={mes}
+          exigeSenha={statusSenha?.protegido ?? true}
           onFechar={() => setAcertando(null)}
           onConcluido={() => void carregar()}
         />

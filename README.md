@@ -3,6 +3,9 @@
 Sistema de **Ponto de Venda (PDV)** para mercadinhos e pequenos comércios,
 distribuído como **executável único (.exe)** com controle central de licenças.
 
+**1.0.45 instalada no James (29/11/2026).** Acerto de fiado por mês, PIX com QR,
+filtros e recebimentos com autorização registrada. [Atualização e validação](docs/ATUALIZACAO_1.0.45.md).
+
 **1.0.44 instalada no James (29/11/2026):** senha do dono para Dashboard e Relatórios e
 acerto total ou parcial do fiado por cliente. [Atualização e validação](docs/ATUALIZACAO_1.0.44.md).
 

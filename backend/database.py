@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import threading
@@ -27,12 +28,21 @@ class EstoqueConcorrente(ValueError):
     """O estoque mudou ou uma baixa foi recusada dentro da transação."""
 
 
+class AcertoConcorrente(ValueError):
+    """O saldo ou a referência do acerto mudou desde a seleção."""
+
+
 class NotaEntradaDuplicada(ValueError):
     """A chave já foi confirmada para este usuário."""
 
 
 DB_DIR = DATA_DIR
 DB_PATH = DB_DIR / "vendafacil.db"
+
+_DATA_ORIGEM_FIADO = "COALESCE(v.criado_em, cr.criado_em)"
+_MES_FIADO = f"""CASE WHEN length({_DATA_ORIGEM_FIADO}) = 10
+    THEN substr({_DATA_ORIGEM_FIADO}, 1, 7)
+    ELSE strftime('%Y-%m', {_DATA_ORIGEM_FIADO}, '-4 hours') END"""
 
 
 def abrir_sqlite_leitura(caminho: Path, *, check_same_thread: bool = True) -> sqlite3.Connection:
@@ -238,7 +248,7 @@ class Database:
         pfiado = {r["name"] for r in self._conn.execute("PRAGMA table_info(pagamentos_fiado)")}
         if "sessao_id" not in pfiado:
             self._conn.execute("ALTER TABLE pagamentos_fiado ADD COLUMN sessao_id INTEGER")
-        for coluna in ("referencia", "payment_id"):
+        for coluna in ("referencia", "payment_id", "autorizado_por"):
             if coluna not in pfiado:
                 self._conn.execute(f"ALTER TABLE pagamentos_fiado ADD COLUMN {coluna} TEXT")
         self._conn.execute(
@@ -253,6 +263,8 @@ class Database:
             "criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL, "
             "FOREIGN KEY(conta_id) REFERENCES contas_receber(id))"
         )
+        if "autorizado_por" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(cobrancas_fiado)")}:
+            self._conn.execute("ALTER TABLE cobrancas_fiado ADD COLUMN autorizado_por TEXT")
         self._conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_fiado_cobranca_ativa "
             "ON cobrancas_fiado(conta_id) WHERE status = 'pendente'"
@@ -466,6 +478,9 @@ class Database:
                 pix_cidade TEXT DEFAULT '',
                 dashboard_senha_hash TEXT DEFAULT '',
                 dashboard_senha_em TEXT DEFAULT '',
+                recebimentos_titular TEXT DEFAULT '',
+                recebimentos_operador TEXT DEFAULT '',
+                recebimentos_operador_hash TEXT DEFAULT '',
                 atualizado_em TEXT
             );
             """
@@ -476,9 +491,22 @@ class Database:
             # Senha própria do Dashboard/Relatórios (hash PBKDF2; nunca a senha em claro).
             "dashboard_senha_hash": "TEXT DEFAULT ''",
             "dashboard_senha_em": "TEXT DEFAULT ''",
+            "recebimentos_titular": "TEXT DEFAULT ''",
+            "recebimentos_operador": "TEXT DEFAULT ''",
+            "recebimentos_operador_hash": "TEXT DEFAULT ''",
         }.items():
             if col not in lcols:
                 self._conn.execute(f"ALTER TABLE config_loja ADD COLUMN {col} {ddl}")
+
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS acertos_fiado (
+                user_id INTEGER NOT NULL,
+                referencia TEXT NOT NULL,
+                dados TEXT NOT NULL,
+                resultado TEXT NOT NULL,
+                PRIMARY KEY (user_id, referencia)
+            )
+        """)
 
         fcols = {r["name"] for r in self._conn.execute("PRAGMA table_info(config_fiscal)")}
         fiscal_cols = {
@@ -748,6 +776,19 @@ class Database:
                 "atualizado_em = ? WHERE id = 1",
                 (senha_hash, momento, momento),
             )
+
+    def set_autorizadores_recebimentos(self, titular: str, operador: str, hash_titular: str,
+                                     hash_operador: str, anteriores: tuple[str, str], agora: str) -> bool:
+        with self._lock, self._conn:
+            self._conn.execute("INSERT OR IGNORE INTO config_loja (id) VALUES (1)")
+            cur = self._conn.execute(
+                "UPDATE config_loja SET dashboard_senha_hash = ?, dashboard_senha_em = ?, "
+                "recebimentos_titular = ?, recebimentos_operador = ?, recebimentos_operador_hash = ?, "
+                "atualizado_em = ? WHERE id = 1 AND COALESCE(dashboard_senha_hash, '') = ? "
+                "AND COALESCE(recebimentos_operador_hash, '') = ?",
+                (hash_titular, agora, titular, operador, hash_operador, agora, *anteriores),
+            )
+            return cur.rowcount == 1
 
     def consumir_numero_fiscal(self, modelo: str = "65") -> tuple[int, int]:
         """Reserva o próximo número/série por modelo fiscal."""
@@ -1921,10 +1962,11 @@ class Database:
 
     def list_contas_receber(self, user_id: int, status: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
-            q = """SELECT cr.*, cl.nome as cliente_nome,
-                    COALESCE((SELECT COUNT(*) FROM vendas v WHERE v.id = cr.venda_id), 0) as tem_venda
+            q = f"""SELECT cr.*, cl.nome as cliente_nome, (v.id IS NOT NULL) as tem_venda,
+                    {_MES_FIADO} as mes_origem
                     FROM contas_receber cr
                     LEFT JOIN clientes cl ON cl.id = cr.cliente_id
+                    LEFT JOIN vendas v ON v.id = cr.venda_id AND v.user_id = cr.user_id
                     WHERE cr.user_id = ?"""
             params: list = [user_id]
             if status:
@@ -1937,7 +1979,7 @@ class Database:
             if ids:
                 marcas = ",".join("?" for _ in ids)
                 for pagamento in self._conn.execute(
-                    "SELECT id, user_id, conta_id, valor, forma, criado_em, referencia, payment_id "
+                    "SELECT id, user_id, conta_id, valor, forma, criado_em, referencia, payment_id, autorizado_por "
                     f"FROM pagamentos_fiado WHERE conta_id IN ({marcas}) ORDER BY id",
                     ids,
                 ):
@@ -1961,7 +2003,7 @@ class Database:
                 return None
             resultado = dict(row)
             pagamentos = self._conn.execute(
-                "SELECT id, user_id, conta_id, valor, forma, criado_em, referencia, payment_id "
+                "SELECT id, user_id, conta_id, valor, forma, criado_em, referencia, payment_id, autorizado_por "
                 "FROM pagamentos_fiado WHERE conta_id = ? ORDER BY id",
                 (conta_id,),
             ).fetchall()
@@ -2073,7 +2115,8 @@ class Database:
             return dict(row) if row else None
 
     def reservar_cobranca_fiado(self, cobranca_id: str, conta_id: int, user_id: int,
-                                valor: float, forma: str, device_id: str, agora: str) -> dict[str, Any]:
+                                valor: float, forma: str, device_id: str, agora: str,
+                                autorizado_por: str | None = None) -> dict[str, Any]:
         with self._lock, self._conn:
             existente = self._conn.execute('SELECT * FROM cobrancas_fiado WHERE id = ?', (cobranca_id,)).fetchone()
             if existente:
@@ -2094,9 +2137,9 @@ class Database:
             if moeda(valor) <= 0 or decimal(valor) > decimal(conta['valor_pendente']):
                 raise ValueError('Valor deve ser maior que zero e não superar o pendente.')
             self._conn.execute(
-                "INSERT INTO cobrancas_fiado (id,user_id,conta_id,valor,forma,device_id,criado_em,atualizado_em) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                (cobranca_id, user_id, conta_id, moeda(valor), forma, device_id, agora, agora),
+                "INSERT INTO cobrancas_fiado (id,user_id,conta_id,valor,forma,device_id,criado_em,atualizado_em,autorizado_por) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (cobranca_id, user_id, conta_id, moeda(valor), forma, device_id, agora, agora, autorizado_por),
             )
             return self.get_cobranca_fiado(cobranca_id, conta_id, user_id)
 
@@ -2111,70 +2154,171 @@ class Database:
 
     def pagar_conta_receber(self, conta_id: int, user_id: int, valor: float, agora: str,
                              forma: str = "dinheiro", referencia: str | None = None,
-                             cobranca_id: str | None = None, payment_id: str | None = None) -> dict[str, Any] | None:
+                             cobranca_id: str | None = None, payment_id: str | None = None,
+                             autorizado_por: str | None = None) -> dict[str, Any] | None:
         with self._lock, self._conn:
-            if forma not in {'dinheiro', 'pix', 'debito', 'credito'}:
-                raise ValueError('Forma de pagamento inválida.')
-            if referencia:
-                anterior = self._conn.execute(
-                    'SELECT * FROM pagamentos_fiado WHERE user_id = ? AND referencia = ?', (user_id, referencia),
-                ).fetchone()
-                if anterior:
-                    if anterior['conta_id'] != conta_id or anterior['valor'] != moeda(valor) or anterior['forma'] != forma:
-                        raise ValueError('Referência de pagamento já utilizada com outros dados.')
-                    return self.get_conta_receber(conta_id, user_id)
-            ativa = self.cobranca_fiado_pendente(conta_id, user_id)
-            if ativa and ativa['id'] != cobranca_id:
-                raise ValueError('Existe cobrança pendente. Consulte ou cancele antes de receber manualmente.')
-            row = self._conn.execute(
-                "SELECT * FROM contas_receber WHERE id = ? AND user_id = ?",
-                (conta_id, user_id),
+            self._conn.execute("BEGIN IMMEDIATE")
+            return self._pagar_conta_receber(conta_id, user_id, valor, agora, forma, referencia, cobranca_id, payment_id, autorizado_por)
+
+    def _pagar_conta_receber(self, conta_id: int, user_id: int, valor: float, agora: str,
+                              forma: str, referencia: str | None,
+                              cobranca_id: str | None = None, payment_id: str | None = None,
+                             autorizado_por: str | None = None) -> dict[str, Any] | None:
+        if forma not in {'dinheiro', 'pix', 'debito', 'credito'}:
+            raise ValueError('Forma de pagamento inválida.')
+        if referencia:
+            anterior = self._conn.execute(
+                'SELECT * FROM pagamentos_fiado WHERE user_id = ? AND referencia = ?', (user_id, referencia),
             ).fetchone()
-            if not row:
-                return None
-            if row["status"] == "cancelado":
-                raise ValueError("Conta cancelada não recebe pagamento.")
-            pago = decimal(moeda(valor))
-            pendente = decimal(row["valor_pendente"])
-            if pago <= 0:
-                raise ValueError("Valor deve ser maior que zero.")
-            if pago > pendente:
-                raise ValueError("Pagamento maior que o pendente.")
-            novo_pendente = moeda(pendente - pago)
-            if novo_pendente == 0:
-                self._conn.execute(
-                    "UPDATE contas_receber SET valor_pendente = 0, status = 'pago', atualizado_em = ? WHERE id = ?",
-                    (agora, conta_id),
-                )
-            else:
-                self._conn.execute(
-                    "UPDATE contas_receber SET valor_pendente = ?, status = 'parcial', atualizado_em = ? WHERE id = ?",
-                    (novo_pendente, agora, conta_id),
-                )
-            forma_limpa = (forma or "dinheiro").strip() or "dinheiro"
-            sessao_id = None
-            if forma_limpa.casefold() == "dinheiro":
-                aberta = self._conn.execute(
-                    "SELECT id FROM caixa_sessoes WHERE user_id = ? AND fechado_em IS NULL "
-                    "ORDER BY id DESC LIMIT 1",
-                    (user_id,),
-                ).fetchone()
-                sessao_id = aberta["id"] if aberta else None
+            if anterior:
+                if anterior['conta_id'] != conta_id or anterior['valor'] != moeda(valor) or anterior['forma'] != forma:
+                    raise ValueError('Referência de pagamento já utilizada com outros dados.')
+                return self.get_conta_receber(conta_id, user_id)
+        ativa = self.cobranca_fiado_pendente(conta_id, user_id)
+        if ativa and ativa['id'] != cobranca_id:
+            raise ValueError('Existe cobrança pendente. Consulte ou cancele antes de receber manualmente.')
+        row = self._conn.execute(
+            "SELECT * FROM contas_receber WHERE id = ? AND user_id = ?",
+            (conta_id, user_id),
+        ).fetchone()
+        if not row:
+            return None
+        if row["status"] == "cancelado":
+            raise ValueError("Conta cancelada não recebe pagamento.")
+        pago = decimal(moeda(valor))
+        pendente = decimal(row["valor_pendente"])
+        if pago <= 0:
+            raise ValueError("Valor deve ser maior que zero.")
+        if pago > pendente:
+            raise ValueError("Pagamento maior que o pendente.")
+        novo_pendente = moeda(pendente - pago)
+        if novo_pendente == 0:
             self._conn.execute(
-                "INSERT INTO pagamentos_fiado (user_id, conta_id, valor, forma, criado_em, sessao_id, referencia, payment_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (user_id, conta_id, moeda(valor), forma_limpa, agora, sessao_id, referencia, payment_id),
+                "UPDATE contas_receber SET valor_pendente = 0, status = 'pago', atualizado_em = ? WHERE id = ?",
+                (agora, conta_id),
             )
-            if cobranca_id:
-                self._conn.execute(
-                    "UPDATE cobrancas_fiado SET status = 'pago', atualizado_em = ? WHERE id = ?", (agora, cobranca_id),
+        else:
+            self._conn.execute(
+                "UPDATE contas_receber SET valor_pendente = ?, status = 'parcial', atualizado_em = ? WHERE id = ?",
+                (novo_pendente, agora, conta_id),
+            )
+        forma_limpa = (forma or "dinheiro").strip() or "dinheiro"
+        sessao_id = None
+        if forma_limpa.casefold() == "dinheiro":
+            aberta = self._conn.execute(
+                "SELECT id FROM caixa_sessoes WHERE user_id = ? AND fechado_em IS NULL "
+                "ORDER BY id DESC LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            sessao_id = aberta["id"] if aberta else None
+        self._conn.execute(
+            "INSERT INTO pagamentos_fiado (user_id, conta_id, valor, forma, criado_em, sessao_id, referencia, payment_id, autorizado_por) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, conta_id, moeda(valor), forma_limpa, agora, sessao_id, referencia, payment_id, autorizado_por),
+        )
+        if cobranca_id:
+            self._conn.execute(
+                "UPDATE cobrancas_fiado SET status = 'pago', atualizado_em = ? WHERE id = ?", (agora, cobranca_id),
+            )
+        if forma == 'pix' and referencia and referencia.startswith('manual:'):
+            self._conn.execute(
+                "UPDATE pix_fiado SET status = 'recebido' WHERE id = ? AND user_id = ? AND conta_id = ? AND valor = ?",
+                (referencia.removeprefix('manual:'), user_id, conta_id, moeda(valor)),
+            )
+        return self.get_conta_receber(conta_id, user_id)
+
+    def _contas_do_acerto(self, user_id: int, cliente_id: int, mes: str | None) -> list[sqlite3.Row]:
+        query = f"""SELECT cr.id, cr.valor_pendente
+            FROM contas_receber cr
+            LEFT JOIN vendas v ON v.id = cr.venda_id AND v.user_id = cr.user_id
+            WHERE cr.user_id = ? AND cr.cliente_id = ? AND cr.status IN ('pendente', 'parcial')
+            AND cr.valor_pendente > 0"""
+        params = [user_id, cliente_id]
+        if mes:
+            query += f" AND ({_MES_FIADO}) = ?"
+            params.append(mes)
+        query += " ORDER BY cr.data_vencimento IS NULL, cr.data_vencimento, cr.criado_em, cr.id"
+        return self._conn.execute(query, params).fetchall()
+
+    @staticmethod
+    def _valor_do_acerto(contas: list[sqlite3.Row], mes: str | None, valor: float, quitar: bool):
+        if not contas:
+            raise ValueError(
+                "Este cliente não tem contas em aberto no mês selecionado." if mes
+                else "Este cliente não tem contas em aberto."
+            )
+        total = somar(c["valor_pendente"] for c in contas)
+        pedido = decimal(moeda(valor))
+        if pedido <= 0:
+            raise ValueError("Valor deve ser maior que zero.")
+        if quitar and pedido != total:
+            raise AcertoConcorrente("O saldo do mês mudou. Reabra o acerto para conferir o valor atualizado.")
+        if pedido > total:
+            raise ValueError(f"Valor maior que o total em aberto do cliente ({moeda(total)}).")
+        return total, pedido
+
+    def conferir_pix_acerto(self, user_id: int, cliente_id: int, mes: str, valor: float, quitar: bool) -> bool:
+        with self._lock:
+            if not self.get_cliente(cliente_id, user_id):
+                return False
+            contas = self._contas_do_acerto(user_id, cliente_id, mes)
+            _, restante = self._valor_do_acerto(contas, mes, valor, quitar)
+            for conta in contas:
+                if self.cobranca_fiado_pendente(conta["id"], user_id):
+                    raise AcertoConcorrente("Uma das contas tem cobrança pendente na Point. Consulte-a antes de gerar o PIX.")
+                restante -= decimal(conta["valor_pendente"])
+                if restante <= 0:
+                    break
+            return True
+
+    def acertar_contas_cliente(self, user_id: int, cliente_id: int, mes: str | None,
+                               valor: float, forma: str, quitar: bool, referencia: str,
+                               agora: str, autorizado_por: str | None = None) -> dict[str, Any] | None:
+        """Serializa seleção, baixa e registro do acerto na mesma transação."""
+        dados = json.dumps([cliente_id, mes, moeda(valor), forma, quitar])
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            anterior = self._conn.execute(
+                "SELECT dados, resultado FROM acertos_fiado WHERE user_id = ? AND referencia = ?",
+                (user_id, referencia),
+            ).fetchone()
+            if anterior:
+                if anterior["dados"] != dados:
+                    raise AcertoConcorrente("Referência de acerto já utilizada com outros dados.")
+                return json.loads(anterior["resultado"])
+
+            cliente = self.get_cliente(cliente_id, user_id)
+            if not cliente:
+                return None
+            contas = self._contas_do_acerto(user_id, cliente_id, mes)
+            total, pedido = self._valor_do_acerto(contas, mes, valor, quitar)
+            restante = pedido
+            aplicados = []
+            for conta in contas:
+                parte = min(decimal(conta["valor_pendente"]), restante)
+                atualizada = self._pagar_conta_receber(
+                    conta["id"], user_id, float(parte), agora, forma, f'{referencia}:{conta["id"]}',
+                    autorizado_por=autorizado_por,
                 )
-            if forma == 'pix' and referencia and referencia.startswith('manual:'):
-                self._conn.execute(
-                    "UPDATE pix_fiado SET status = 'recebido' WHERE id = ? AND user_id = ? AND conta_id = ? AND valor = ?",
-                    (referencia.removeprefix('manual:'), user_id, conta_id, moeda(valor)),
-                )
-            return self.get_conta_receber(conta_id, user_id)
+                aplicados.append({
+                    "conta_id": conta["id"], "valor": float(parte),
+                    "status": atualizada["status"], "valor_pendente": atualizada["valor_pendente"],
+                })
+                restante -= parte
+                if not restante:
+                    break
+            resultado = {
+                "cliente_id": cliente_id, "cliente_nome": cliente["nome"], "mes": mes,
+                "valor": float(pedido), "aplicado": float(pedido - restante),
+                "quitadas": sum(a["status"] == "pago" for a in aplicados),
+                "restante": moeda(total - pedido + restante),
+                "contas": aplicados, "referencia": referencia, "autorizado_por": autorizado_por,
+            }
+            self._conn.execute(
+                "INSERT INTO acertos_fiado (user_id, referencia, dados, resultado) VALUES (?, ?, ?, ?)",
+                (user_id, referencia, dados, json.dumps(resultado)),
+            )
+            return resultado
 
     def cancelar_conta_receber(self, conta_id: int, user_id: int, agora: str) -> bool:
         with self._lock, self._conn:

@@ -278,12 +278,17 @@ def _user_id_do_token(request: Request) -> int:
     return int(payload["sub"])
 
 
-def _painel_token(user_id: int) -> tuple[str, int]:
+def _identificador_hash_painel(senha_hash: str) -> str:
+    return hmac.new(JWT_SECRET, senha_hash.encode(), hashlib.sha256).hexdigest()
+
+
+def _painel_token(user_id: int, senha_hash: str) -> tuple[str, int]:
     agora = datetime.now(timezone.utc)
     exp = int((agora + timedelta(minutes=PAINEL_TOKEN_MINUTOS)).timestamp())
     token = _gerar_jwt({
         "sub": str(user_id),
         "escopo": "painel",
+        "credencial": _identificador_hash_painel(senha_hash),
         "iat": int(agora.timestamp()),
         "exp": exp,
     })
@@ -295,6 +300,8 @@ def _verificar_painel_token(token: str, user_id: int) -> dict | None:
     if not payload or payload.get("escopo") != "painel":
         return None
     if str(payload.get("sub")) != str(user_id):
+        return None
+    if not hmac.compare_digest(str(payload.get("credencial", "")), _identificador_hash_painel(_painel_hash())):
         return None
     return payload
 
@@ -321,6 +328,7 @@ async def painel_status(request: Request) -> dict:
         "protegido": True,
         "liberado": bool(payload),
         "expira_em": payload.get("exp") if payload else None,
+        **({"pedir_ao_abrir": True} if db.get_config_loja().get("recebimentos_titular") else {}),
     }
 
 
@@ -338,7 +346,7 @@ async def painel_entrar(data: PainelSenhaRequest, request: Request) -> dict:
         _anota_falha_login(chave)
         raise HTTPException(status_code=401, detail="Senha do painel incorreta.")
     _limpa_falha_login(chave)
-    token, exp = _painel_token(user_id)
+    token, exp = _painel_token(user_id, hash_painel)
     return {"token": token, "expira_em": exp, "minutos": PAINEL_TOKEN_MINUTOS}
 
 
@@ -362,8 +370,90 @@ async def painel_definir_senha(data: PainelNovaSenhaRequest, request: Request) -
     motivo = _senha_painel_fraca(data.senha)
     if motivo:
         raise HTTPException(status_code=400, detail=motivo)
+    operador_hash = db.get_config_loja().get("recebimentos_operador_hash") or ""
+    if operador_hash and _verificar_senha(data.senha, operador_hash):
+        raise HTTPException(status_code=400, detail="A senha do titular deve ser diferente da senha do operador.")
     db.set_dashboard_senha(_hash_senha(data.senha), _agora())
     return {"ok": True, "protegido": True}
+
+
+class AutorizadoresRecebimentosRequest(BaseModel):
+    titular: str = Field(min_length=1, max_length=80)
+    operador: str = Field(min_length=1, max_length=80)
+    senha_titular: str | None = Field(default=None, max_length=128, repr=False)
+    senha_operador: str = Field(min_length=1, max_length=128, repr=False)
+    senha_atual: str | None = Field(default=None, max_length=128, repr=False)
+
+
+def _verificar_tentativas(chave: str) -> None:
+    espera = _espera_login(chave)
+    if espera:
+        raise HTTPException(status_code=429, detail=f"Muitas tentativas. Espere {espera} segundos.")
+
+
+def exigir_senha_recebimentos(user_id: int, senha: str | None) -> str | None:
+    cfg = db.get_config_loja()
+    if not cfg.get("recebimentos_titular"):
+        return None
+    chave = f"recebimentos:{user_id}"
+    _verificar_tentativas(chave)
+    if not senha:
+        raise HTTPException(status_code=403, detail="Informe a senha para autorizar o recebimento.")
+    for nome, senha_hash in (
+        (cfg["recebimentos_titular"], cfg.get("dashboard_senha_hash")),
+        (cfg.get("recebimentos_operador"), cfg.get("recebimentos_operador_hash")),
+    ):
+        if nome and senha_hash and _verificar_senha(senha, senha_hash):
+            _limpa_falha_login(chave)
+            return nome
+    _anota_falha_login(chave)
+    raise HTTPException(status_code=403, detail="Senha incorreta.")
+
+
+@router.get("/recebimentos/status")
+async def recebimentos_status(request: Request) -> dict:
+    _user_id_do_token(request)
+    cfg = db.get_config_loja()
+    return {
+        "protegido": bool(cfg.get("recebimentos_titular")),
+        "painel_protegido": bool(cfg.get("dashboard_senha_hash")),
+        "titular": cfg.get("recebimentos_titular") or "",
+        "operador": cfg.get("recebimentos_operador") or "",
+    }
+
+
+@router.put("/recebimentos/senha")
+async def recebimentos_definir_senha(data: AutorizadoresRecebimentosRequest, request: Request) -> dict:
+    user_id = _user_id_do_token(request)
+    cfg = db.get_config_loja()
+    painel = cfg.get("dashboard_senha_hash") or ""
+    anterior_operador = cfg.get("recebimentos_operador_hash") or ""
+    if painel:
+        chave = f"painel:{user_id}"
+        _verificar_tentativas(chave)
+        if not data.senha_atual:
+            raise HTTPException(status_code=403, detail="Informe a senha atual do titular.")
+        if not _verificar_senha(data.senha_atual, painel):
+            _anota_falha_login(chave)
+            raise HTTPException(status_code=403, detail="Senha do titular incorreta.")
+        _limpa_falha_login(chave)
+    titular, operador = data.titular.strip(), data.operador.strip()
+    if not titular or not operador or titular.casefold() == operador.casefold():
+        raise HTTPException(status_code=400, detail="Informe dois nomes diferentes.")
+    if not painel and not data.senha_titular:
+        raise HTTPException(status_code=400, detail="Defina a senha do titular.")
+    for senha in (data.senha_titular, data.senha_operador):
+        if senha is not None and (motivo := _senha_painel_fraca(senha)):
+            raise HTTPException(status_code=400, detail=motivo.replace("do painel ", ""))
+    hash_titular = _hash_senha(data.senha_titular) if data.senha_titular else painel
+    if _verificar_senha(data.senha_operador, hash_titular):
+        raise HTTPException(status_code=400, detail="As duas senhas devem ser diferentes.")
+    if not db.set_autorizadores_recebimentos(
+        titular, operador, hash_titular, _hash_senha(data.senha_operador),
+        (painel, anterior_operador), _agora(),
+    ):
+        raise HTTPException(status_code=409, detail="As senhas foram alteradas. Atualize a tela.")
+    return {"ok": True, "protegido": True, "painel_protegido": True, "titular": titular, "operador": operador}
 
 
 @router.get("/me")

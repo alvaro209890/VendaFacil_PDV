@@ -35,6 +35,11 @@ export default function DashboardGate({ children }: { children: React.ReactNode 
           setEstado("aberto");
           return;
         }
+        if (s.pedir_ao_abrir) {
+          clearPainelSessao();
+          setEstado("fechado");
+          return;
+        }
         const exp = getPainelExpiraEm();
         if (getPainelToken() && exp * 1000 > Date.now()) {
           setExpiraEm(exp);
@@ -68,7 +73,6 @@ export default function DashboardGate({ children }: { children: React.ReactNode 
       setEstado("fechado");
     }, restante);
     return () => window.clearTimeout(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [estado, expiraEm]);
 
   useEffect(() => {

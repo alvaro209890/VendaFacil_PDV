@@ -5,23 +5,13 @@ from pydantic import BaseModel, Field
 from typing import Literal
 from uuid import UUID, uuid4
 
-from auth import _verificar_jwt, _agora
-from database import db
-from dinheiro import decimal, moeda
+from auth import _user_id_do_token as _get_user_id, _agora, exigir_senha_recebimentos
+from database import AcertoConcorrente, db
+from dinheiro import decimal
 from mercadopago import MercadoPagoPoint, PointError, _state, _payment, _valor_decimal
 from pix import _pix_config, gerar_payload, gerar_qrcode_base64
 
 router = APIRouter()
-
-
-def _get_user_id(request: Request) -> int:
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Token não informado.")
-    payload = _verificar_jwt(auth[7:])
-    if not payload:
-        raise HTTPException(status_code=401, detail="Token inválido ou expirado.")
-    return int(payload["sub"])
 
 
 class ContaReceberCreate(BaseModel):
@@ -32,19 +22,23 @@ class ContaReceberCreate(BaseModel):
     observacao: str = Field(default="", max_length=500)
 
 
-class PagamentoConta(BaseModel):
+class RecebimentoAutorizado(BaseModel):
+    senha: str | None = Field(default=None, max_length=128, repr=False)
+
+
+class PagamentoConta(RecebimentoAutorizado):
     valor: float = Field(allow_inf_nan=False)
     forma: Literal['dinheiro', 'pix', 'debito', 'credito'] = 'dinheiro'
     referencia: UUID | None = None
 
 
-class CobrancaFiado(BaseModel):
+class CobrancaFiado(RecebimentoAutorizado):
     valor: float = Field(gt=0, le=999999.99, allow_inf_nan=False, multiple_of=0.01)
     forma: Literal['pix', 'debito', 'credito']
     referencia: UUID
 
 
-class PixFiadoInput(BaseModel):
+class PixFiadoInput(RecebimentoAutorizado):
     valor: float = Field(gt=0, le=999999.99, allow_inf_nan=False, multiple_of=0.01)
 
 
@@ -104,6 +98,7 @@ def _conciliar(cobranca: dict, ordem: dict) -> dict:
             db.pagar_conta_receber(
                 cobranca['conta_id'], cobranca['user_id'], cobranca['valor'], _agora(), forma,
                 referencia=f"point:{cobranca['id']}", cobranca_id=cobranca['id'], payment_id=str(pagamento['id']),
+                autorizado_por=cobranca.get('autorizado_por'),
             )
         except ValueError as exc:
             raise _erro_valor(exc) from exc
@@ -156,12 +151,14 @@ async def criar(data: ContaReceberCreate, request: Request):
 @router.post("/{conta_id}/pagar")
 async def pagar(conta_id: int, data: PagamentoConta, request: Request):
     user_id = _get_user_id(request)
+    autorizado_por = exigir_senha_recebimentos(user_id, data.senha)
     agora = _agora()
     if data.valor <= 0:
         raise HTTPException(status_code=400, detail="Valor deve ser maior que zero.")
     try:
         conta = db.pagar_conta_receber(conta_id, user_id, data.valor, agora, data.forma,
-                                      referencia=f'manual:{data.referencia}' if data.referencia else None)
+                                      referencia=f'manual:{data.referencia}' if data.referencia else None,
+                                      autorizado_por=autorizado_por)
     except ValueError as exc:
         raise _erro_valor(exc) from exc
     if not conta:
@@ -169,90 +166,61 @@ async def pagar(conta_id: int, data: PagamentoConta, request: Request):
     return {"conta": conta}
 
 
-class AcertoCliente(BaseModel):
-    valor: float = Field(gt=0, allow_inf_nan=False, le=999999.99)
+class AcertoCliente(RecebimentoAutorizado):
+    valor: float = Field(gt=0, allow_inf_nan=False, le=999999.99, multiple_of=0.01)
     forma: Literal['dinheiro', 'pix', 'debito', 'credito'] = 'dinheiro'
+    mes: str | None = Field(default=None, pattern=r'^\d{4}-(0[1-9]|1[0-2])$')
+    quitar: bool = False
+    referencia: UUID | None = None
 
 
 @router.post('/clientes/{cliente_id}/acertar')
 async def acertar_cliente(cliente_id: int, data: AcertoCliente, request: Request):
-    """Acerta o saldo do cliente (todo ou parcial), da conta mais antiga para a mais nova.
-
-    O valor entra como um único acerto e é distribuído nas contas em aberto; cada
-    parcela fica registrada em pagamentos_fiado com a mesma referência de acerto.
-    """
+    """Recebe o total ou parte do mês comercial do cliente."""
     user_id = _get_user_id(request)
-    cliente = db.get_cliente(cliente_id, user_id)
-    if not cliente:
+    autorizado_por = exigir_senha_recebimentos(user_id, data.senha)
+    if data.quitar and not data.mes:
+        raise HTTPException(status_code=422, detail="Selecione o mês a quitar.")
+    try:
+        resultado = db.acertar_contas_cliente(
+            user_id, cliente_id, data.mes, data.valor, data.forma, data.quitar,
+            f'acerto:{(data.referencia or uuid4()).hex}', _agora(), autorizado_por,
+        )
+    except AcertoConcorrente as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise _erro_valor(exc) from exc
+    if resultado is None:
         raise HTTPException(status_code=404, detail='Cliente não encontrado.')
-    contas = [
-        c for c in db.list_contas_receber(user_id)
-        if c.get('cliente_id') == cliente_id
-        and c['status'] in ('pendente', 'parcial')
-        and decimal(c['valor_pendente']) > 0
-    ]
-    if not contas:
-        raise HTTPException(status_code=400, detail='Este cliente não tem contas em aberto.')
-    contas.sort(key=lambda c: (
-        c.get('data_vencimento') or '9999-12-31',
-        c.get('criado_em') or '',
-        c['id'],
-    ))
-    total = moeda(sum(decimal(c['valor_pendente']) for c in contas))
-    if decimal(data.valor) > total:
-        raise HTTPException(
-            status_code=400,
-            detail=f'Valor maior que o total em aberto do cliente ({moeda(total)}).',
-        )
-    # Acerto não pode ficar pela metade: valida todas as contas antes de gravar.
-    for conta in contas:
-        if conta.get('cobranca_pendente'):
-            raise HTTPException(
-                status_code=409,
-                detail=(f'Conta #{conta["id"]} tem cobrança na maquininha pendente. '
-                        'Consulte ou cancele essa cobrança antes de acertar.'),
-            )
-    agora = _agora()
-    referencia = f'acerto:{uuid4().hex}'
-    restante = decimal(data.valor)
-    aplicados = []
-    for conta in contas:
-        if restante <= 0:
-            break
-        saldo = decimal(conta['valor_pendente'])
-        parte = min(saldo, restante)
-        if parte <= 0:
-            continue
-        atualizada = db.pagar_conta_receber(
-            conta['id'], user_id, float(parte), agora, data.forma,
-            referencia=f'{referencia}:{conta["id"]}',
-        )
-        aplicados.append({
-            'conta_id': conta['id'],
-            'valor': float(parte),
-            'status': atualizada['status'],
-            'valor_pendente': atualizada['valor_pendente'],
-        })
-        restante = restante - parte
-    saldo_restante = moeda(sum(
-        decimal(c['valor_pendente']) for c in db.list_contas_receber(user_id)
-        if c.get('cliente_id') == cliente_id and c['status'] in ('pendente', 'parcial')
-    ))
-    return {
-        'cliente_id': cliente_id,
-        'cliente_nome': cliente.get('nome'),
-        'valor': float(moeda(data.valor)),
-        'aplicado': float(moeda(decimal(data.valor) - restante)),
-        'quitadas': sum(1 for a in aplicados if a['status'] == 'pago'),
-        'restante': float(saldo_restante),
-        'contas': aplicados,
-        'referencia': referencia,
-    }
+    return resultado
+
+
+@router.post('/clientes/{cliente_id}/pix')
+def gerar_pix_acerto(cliente_id: int, data: AcertoCliente, request: Request):
+    user_id = _get_user_id(request)
+    exigir_senha_recebimentos(user_id, data.senha)
+    if not data.mes or data.forma != 'pix':
+        raise HTTPException(status_code=422, detail='Selecione o mês e a forma PIX.')
+    try:
+        existe = db.conferir_pix_acerto(user_id, cliente_id, data.mes, data.valor, data.quitar)
+    except AcertoConcorrente as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise _erro_valor(exc) from exc
+    if not existe:
+        raise HTTPException(status_code=404, detail='Cliente não encontrado.')
+    chave, nome, cidade = _pix_config()
+    if not chave:
+        raise HTTPException(status_code=503, detail='Chave PIX não configurada. Configure em Configurações da Loja.')
+    txid = (data.referencia or uuid4()).hex[:25]
+    payload = gerar_payload(chave, data.valor, nome, cidade, txid=txid)
+    return {'pix': {'payload': payload, 'qr_base64': gerar_qrcode_base64(payload)}}
 
 
 @router.post('/{conta_id}/cobrancas')
 def criar_cobranca(conta_id: int, data: CobrancaFiado, request: Request):
     user_id = _get_user_id(request)
+    autorizado_por = exigir_senha_recebimentos(user_id, data.senha)
     if not db.get_conta_receber(conta_id, user_id):
         raise HTTPException(status_code=404, detail='Conta não encontrada.')
     cfg = db.get_config_maquininha()
@@ -263,7 +231,9 @@ def criar_cobranca(conta_id: int, data: CobrancaFiado, request: Request):
     try:
         cli = _cliente_point()
         cli.configurar_modo_pdv(cfg['device_id'])
-        cobranca = db.reservar_cobranca_fiado(str(data.referencia), conta_id, user_id, data.valor, data.forma, cfg['device_id'], _agora())
+        cobranca = db.reservar_cobranca_fiado(
+            str(data.referencia), conta_id, user_id, data.valor, data.forma, cfg['device_id'], _agora(), autorizado_por,
+        )
         if cobranca['status'] != 'pendente':
             return _resultado_encerrado(cobranca)
         ordem = _ordem(cobranca, cli)
@@ -278,6 +248,7 @@ def criar_cobranca(conta_id: int, data: CobrancaFiado, request: Request):
 @router.post('/{conta_id}/pix')
 def gerar_pix_fiado(conta_id: int, data: PixFiadoInput, request: Request):
     user_id = _get_user_id(request)
+    exigir_senha_recebimentos(user_id, data.senha)
     if not db.get_conta_receber(conta_id, user_id):
         raise HTTPException(status_code=404, detail='Conta não encontrada.')
     chave, nome, cidade = _pix_config()

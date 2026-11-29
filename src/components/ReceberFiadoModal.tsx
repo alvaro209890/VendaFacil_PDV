@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Banknote, CreditCard, Smartphone, X } from 'lucide-react';
 import { lerNumeroPtBr } from '../lib/numeros';
 import { moeda } from "../lib/numeros";
+import SenhaRecebimento from './SenhaRecebimento';
 import {
-  cancelarCobrancaFiado, consultarCobrancaFiado, criarCobrancaFiado, gerarPixFiado,
+  ApiError, cancelarCobrancaFiado, consultarCobrancaFiado, criarCobrancaFiado, gerarPixFiado,
   getConfigMaquininha, listarContasReceber, pagarContaReceber, FORMAS_RECEBIMENTO,
   type CobrancaFiado, type ConfigMaquininha, type ContaReceber, type FormaRecebimento,
   type PixFiado, type ResultadoCobrancaFiado,
@@ -11,7 +12,7 @@ import {
 
 const campo = 'w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2.5 text-white disabled:opacity-60';
 const botao = 'rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed';
-type Props = { conta: ContaReceber; pixSalvo?: PixFiado; onFechar: () => void; onConcluido: () => void };
+type Props = { conta: ContaReceber; exigeSenha: boolean; pixSalvo?: PixFiado; onFechar: () => void; onConcluido: () => void };
 type Manual = { valor: number; forma: FormaRecebimento; referencia: string };
 
 function recuperarManual(conta: ContaReceber): Manual | null {
@@ -25,7 +26,7 @@ function recuperarManual(conta: ContaReceber): Manual | null {
   } catch { return null; }
 }
 
-export default function ReceberFiadoModal({ conta, pixSalvo, onFechar, onConcluido }: Props) {
+export default function ReceberFiadoModal({ conta, exigeSenha, pixSalvo, onFechar, onConcluido }: Props) {
   const [manual, setManual] = useState(() => recuperarManual(conta));
   const [valorTexto, setValorTexto] = useState((manual?.valor ?? pixSalvo?.valor ?? conta.cobranca_pendente?.valor ?? conta.valor_pendente).toFixed(2).replace('.', ','));
   const [forma, setForma] = useState<FormaRecebimento>(manual?.forma ?? (pixSalvo ? 'pix' : undefined) ?? conta.cobranca_pendente?.forma ?? 'dinheiro');
@@ -36,6 +37,7 @@ export default function ReceberFiadoModal({ conta, pixSalvo, onFechar, onConclui
   const [estado, setEstado] = useState('OPEN');
   const [pix, setPix] = useState<PixFiado | null>(pixSalvo ?? null);
   const [conferido, setConferido] = useState(false);
+  const [senha, setSenha] = useState('');
   const [busy, setBusy] = useState(false);
   const [aviso, setAviso] = useState('');
   const [copiado, setCopiado] = useState(false);
@@ -100,6 +102,7 @@ export default function ReceberFiadoModal({ conta, pixSalvo, onFechar, onConclui
     if (operando.current) return;
     if (valor === null || valor <= 0) { setAviso('Valor deve ser maior que zero.'); return; }
     if (!manual && valor > conta.valor_pendente) { setAviso('Pagamento maior que o pendente.'); return; }
+    if (exigeSenha && !senha) { setAviso('Informe a senha de recebimentos.'); return; }
     operando.current = true;
     setBusy(true); setAviso('');
     try {
@@ -107,19 +110,26 @@ export default function ReceberFiadoModal({ conta, pixSalvo, onFechar, onConclui
         const chave = `vf_fiado_point_${conta.id}`;
         const referencia = sessionStorage.getItem(chave) || crypto.randomUUID();
         sessionStorage.setItem(chave, referencia);
-        aplicar(await criarCobrancaFiado(conta.id, valor, forma, referencia));
+        aplicar(await criarCobrancaFiado(conta.id, valor, forma, referencia, senha || undefined));
       } else if (usaQr && !pix && !manual) {
-        setPix((await gerarPixFiado(conta.id, valor)).pix);
+        setPix((await gerarPixFiado(conta.id, valor, senha || undefined)).pix);
         setConferido(false);
       } else {
         const dados = manual ?? { valor, forma, referencia: pix?.id ?? crypto.randomUUID() };
         setManual(dados);
         sessionStorage.setItem(`vf_fiado_${conta.id}`, JSON.stringify(dados));
-        await pagarContaReceber(conta.id, dados);
+        await pagarContaReceber(conta.id, { ...dados, senha: senha || undefined });
         finalizar();
       }
     } catch (err) {
       setAviso((err as Error).message);
+      if (err instanceof ApiError && (err.status === 403 || err.status === 429)) {
+        if (!manual) {
+          setManual(null);
+          sessionStorage.removeItem(`vf_fiado_${conta.id}`);
+        }
+        return;
+      }
       // Criação pode ter chegado à Point antes de uma falha na resposta: recuperar a reserva.
       if (usaPoint) {
         try {
@@ -131,7 +141,7 @@ export default function ReceberFiadoModal({ conta, pixSalvo, onFechar, onConclui
           else if (atual) sessionStorage.removeItem(`vf_fiado_point_${conta.id}`);
         } catch { /* Ao reabrir a tela a reserva continua disponível. */ }
       }
-    } finally { operando.current = false; setBusy(false); }
+    } finally { setSenha(''); operando.current = false; setBusy(false); }
   }
 
   async function cancelarPoint() {
@@ -204,6 +214,7 @@ export default function ReceberFiadoModal({ conta, pixSalvo, onFechar, onConclui
               <label className="flex items-start gap-2 text-sm text-slate-300"><input type="checkbox" checked={conferido} onChange={e => setConferido(e.target.checked)} className="mt-1 accent-brand-500" />{forma === 'pix' ? 'Conferi que o PIX foi recebido na conta da loja.' : 'Conferi que o cartão foi aprovado na maquininha.'}</label>
             )}
             {manual && <p className="text-sm text-amber-300">Reenvie a confirmação para verificar este recebimento sem duplicar a baixa.</p>}
+            {exigeSenha && <SenhaRecebimento valor={senha} onChange={setSenha} />}
             <button disabled={busy || (!configPronta && forma !== 'dinheiro' && forma !== 'pix') || (!usaPoint && forma !== 'dinheiro' && (!usaQr || !!pix) && !conferido && !manual)} onClick={() => { void receber(); }} className={`${botao} w-full bg-emerald-600 text-white hover:bg-emerald-500`}>
               {busy ? 'Aguarde…' : manual ? 'Verificar recebimento' : usaPoint ? 'Enviar cobrança para a Point' : usaQr && !pix ? 'Gerar PIX' : forma === 'dinheiro' ? 'Confirmar recebimento em dinheiro' : 'Confirmar recebimento'}
             </button>
