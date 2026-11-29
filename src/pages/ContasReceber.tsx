@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { lerNumeroPtBr, moeda } from "../lib/numeros";
 import CampoData from "../components/CampoData";
 import ReceberFiadoModal from "../components/ReceberFiadoModal";
+import AcertarClienteModal from "../components/AcertarClienteModal";
 import ExtratoClienteModal from "../components/ExtratoCliente";
 import { FORMAS_RECEBIMENTO } from "../lib/api";
 import type { FormaRecebimento, PixFiado } from "../lib/api";
@@ -37,6 +38,7 @@ export default function ContasReceber() {
   const [filtro, setFiltro] = useState<string>("pendente");
   const [showModal, setShowModal] = useState(false);
   const [recebendo, setRecebendo] = useState<ContaReceber | null>(null);
+  const [acertando, setAcertando] = useState<{ id: number; nome: string; contas: ContaReceber[] } | null>(null);
   const [pixSalvo, setPixSalvo] = useState<PixFiado | undefined>();
   const [detalheCompra, setDetalheCompra] = useState<ContaReceber | null>(null);
   const [extratoDe, setExtratoDe] = useState<{ id: number; nome: string } | null>(null);
@@ -49,8 +51,10 @@ export default function ContasReceber() {
 
   const carregar = useCallback(async () => {
     try {
+      // Sempre todas: o filtro é aplicado na tela e a seção "Acertar por cliente"
+      // precisa do saldo completo, independente do filtro escolhido.
       const [data, cli] = await Promise.all([
-        listarContasReceber(filtro || undefined),
+        listarContasReceber(),
         listarClientes(),
       ]);
       setContas(data.contas);
@@ -60,7 +64,7 @@ export default function ContasReceber() {
     } finally {
       setLoading(false);
     }
-  }, [filtro]);
+  }, []);
 
   useEffect(() => {
     void carregar();
@@ -110,9 +114,9 @@ export default function ContasReceber() {
   const pagamentoConcluido = useCallback(() => {
     setRecebendo(null);
     setFiltro("");
-    if (!filtro) void carregar();
+    void carregar();
     setMsg({ tipo: "ok", texto: "Pagamento registrado com a forma escolhida!" });
-  }, [carregar, filtro]);
+  }, [carregar]);
 
   async function handleCancelar(id: number) {
     if (!confirm("Cancelar esta conta?")) return;
@@ -124,9 +128,28 @@ export default function ContasReceber() {
     }
   }
 
+  const contasExibidas = filtro ? contas.filter((c) => c.status === filtro) : contas;
+
   const totalPendente = contas
     .filter((c) => c.status === "pendente" || c.status === "parcial")
     .reduce((acc, c) => acc + c.valor_pendente, 0);
+
+  const porCliente = useMemo(() => {
+    const mapa = new Map<number, { id: number; nome: string; contas: ContaReceber[]; total: number }>();
+    for (const c of contas) {
+      if (!c.cliente_id || (c.status !== "pendente" && c.status !== "parcial") || c.valor_pendente <= 0) continue;
+      const atual = mapa.get(c.cliente_id) ?? {
+        id: c.cliente_id,
+        nome: c.cliente_nome || `Cliente #${c.cliente_id}`,
+        contas: [],
+        total: 0,
+      };
+      atual.contas.push(c);
+      atual.total += c.valor_pendente;
+      mapa.set(c.cliente_id, atual);
+    }
+    return [...mapa.values()].sort((a, b) => b.total - a.total);
+  }, [contas]);
 
   if (loading) {
     return (
@@ -159,6 +182,39 @@ export default function ContasReceber() {
         </div>
       )}
 
+      {porCliente.length > 0 && (
+        <section className="rounded-xl border border-slate-800 bg-slate-900 p-3 sm:p-4">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-white">Acertar por cliente</h2>
+            <span className="text-2xs font-black uppercase tracking-wider text-slate-500">Todo ou parcial</span>
+          </div>
+          <div className="grid gap-2">
+            {porCliente.map((c) => (
+              <div
+                key={c.id}
+                className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-800/40 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-white">{c.nome}</p>
+                  <p className="text-2xs text-slate-500">
+                    {c.contas.length} conta{c.contas.length === 1 ? "" : "s"} em aberto
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <span className="text-sm font-semibold text-brand-400">{moeda(c.total)}</span>
+                  <button
+                    onClick={() => setAcertando({ id: c.id, nome: c.nome, contas: c.contas })}
+                    className="rounded-lg bg-green-900/30 px-3 py-1.5 text-2xs font-medium text-green-400 transition-colors hover:bg-green-900/50 active:scale-95 sm:text-xs"
+                  >
+                    Acertar
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Filtros */}
       <div className="flex gap-1.5 sm:gap-2 overflow-x-auto pb-1 -mx-1 px-1">
         {["", "pendente", "parcial", "pago", "cancelado"].map((s) => (
@@ -177,11 +233,11 @@ export default function ContasReceber() {
       </div>
 
       {/* Lista */}
-      {contas.length === 0 ? (
+      {contasExibidas.length === 0 ? (
         <div className="text-center py-8 sm:py-12 text-slate-500 text-sm">Nenhuma conta encontrada.</div>
       ) : (
         <div className="grid gap-3">
-          {contas.map((c) => (
+          {contasExibidas.map((c) => (
             <div key={c.id} className="bg-slate-900 rounded-xl p-3 sm:p-4 border border-slate-800">
               <div className="flex flex-col min-[460px]:flex-row min-[460px]:items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
@@ -315,6 +371,14 @@ export default function ContasReceber() {
       )}
 
       {recebendo && <ReceberFiadoModal conta={recebendo} pixSalvo={pixSalvo} onFechar={() => { setRecebendo(null); void carregar(); }} onConcluido={pagamentoConcluido} />}
+      {acertando && (
+        <AcertarClienteModal
+          cliente={{ id: acertando.id, nome: acertando.nome }}
+          contas={acertando.contas}
+          onFechar={() => setAcertando(null)}
+          onConcluido={() => void carregar()}
+        />
+      )}
       {/* Modal */}
       {showModal && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4" onClick={() => setShowModal(false)}>

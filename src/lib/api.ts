@@ -596,6 +596,29 @@ export function pagarContaReceber(id: number, data: { valor: number; forma: Form
   });
 }
 
+export interface AcertoClienteResultado {
+  cliente_id: number;
+  cliente_nome: string | null;
+  valor: number;
+  aplicado: number;
+  quitadas: number;
+  restante: number;
+  contas: { conta_id: number; valor: number; status: string; valor_pendente: number }[];
+  referencia: string;
+}
+
+/** Acerta o saldo do cliente (todo ou parcial), da conta mais antiga para a mais nova. */
+export function acertarContasCliente(
+  clienteId: number,
+  valor: number,
+  forma: FormaRecebimento,
+): Promise<AcertoClienteResultado> {
+  return request(`/api/contas-receber/clientes/${clienteId}/acertar`, {
+    method: "POST",
+    body: JSON.stringify({ valor, forma }),
+  });
+}
+
 export interface CobrancaFiado {
   id: string;
   valor: number;

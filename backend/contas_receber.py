@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from auth import _verificar_jwt, _agora
 from database import db
-from dinheiro import decimal
+from dinheiro import decimal, moeda
 from mercadopago import MercadoPagoPoint, PointError, _state, _payment, _valor_decimal
 from pix import _pix_config, gerar_payload, gerar_qrcode_base64
 
@@ -167,6 +167,87 @@ async def pagar(conta_id: int, data: PagamentoConta, request: Request):
     if not conta:
         raise HTTPException(status_code=404, detail="Conta não encontrada.")
     return {"conta": conta}
+
+
+class AcertoCliente(BaseModel):
+    valor: float = Field(gt=0, allow_inf_nan=False, le=999999.99)
+    forma: Literal['dinheiro', 'pix', 'debito', 'credito'] = 'dinheiro'
+
+
+@router.post('/clientes/{cliente_id}/acertar')
+async def acertar_cliente(cliente_id: int, data: AcertoCliente, request: Request):
+    """Acerta o saldo do cliente (todo ou parcial), da conta mais antiga para a mais nova.
+
+    O valor entra como um único acerto e é distribuído nas contas em aberto; cada
+    parcela fica registrada em pagamentos_fiado com a mesma referência de acerto.
+    """
+    user_id = _get_user_id(request)
+    cliente = db.get_cliente(cliente_id, user_id)
+    if not cliente:
+        raise HTTPException(status_code=404, detail='Cliente não encontrado.')
+    contas = [
+        c for c in db.list_contas_receber(user_id)
+        if c.get('cliente_id') == cliente_id
+        and c['status'] in ('pendente', 'parcial')
+        and decimal(c['valor_pendente']) > 0
+    ]
+    if not contas:
+        raise HTTPException(status_code=400, detail='Este cliente não tem contas em aberto.')
+    contas.sort(key=lambda c: (
+        c.get('data_vencimento') or '9999-12-31',
+        c.get('criado_em') or '',
+        c['id'],
+    ))
+    total = moeda(sum(decimal(c['valor_pendente']) for c in contas))
+    if decimal(data.valor) > total:
+        raise HTTPException(
+            status_code=400,
+            detail=f'Valor maior que o total em aberto do cliente ({moeda(total)}).',
+        )
+    # Acerto não pode ficar pela metade: valida todas as contas antes de gravar.
+    for conta in contas:
+        if conta.get('cobranca_pendente'):
+            raise HTTPException(
+                status_code=409,
+                detail=(f'Conta #{conta["id"]} tem cobrança na maquininha pendente. '
+                        'Consulte ou cancele essa cobrança antes de acertar.'),
+            )
+    agora = _agora()
+    referencia = f'acerto:{uuid4().hex}'
+    restante = decimal(data.valor)
+    aplicados = []
+    for conta in contas:
+        if restante <= 0:
+            break
+        saldo = decimal(conta['valor_pendente'])
+        parte = min(saldo, restante)
+        if parte <= 0:
+            continue
+        atualizada = db.pagar_conta_receber(
+            conta['id'], user_id, float(parte), agora, data.forma,
+            referencia=f'{referencia}:{conta["id"]}',
+        )
+        aplicados.append({
+            'conta_id': conta['id'],
+            'valor': float(parte),
+            'status': atualizada['status'],
+            'valor_pendente': atualizada['valor_pendente'],
+        })
+        restante = restante - parte
+    saldo_restante = moeda(sum(
+        decimal(c['valor_pendente']) for c in db.list_contas_receber(user_id)
+        if c.get('cliente_id') == cliente_id and c['status'] in ('pendente', 'parcial')
+    ))
+    return {
+        'cliente_id': cliente_id,
+        'cliente_nome': cliente.get('nome'),
+        'valor': float(moeda(data.valor)),
+        'aplicado': float(moeda(decimal(data.valor) - restante)),
+        'quitadas': sum(1 for a in aplicados if a['status'] == 'pago'),
+        'restante': float(saldo_restante),
+        'contas': aplicados,
+        'referencia': referencia,
+    }
 
 
 @router.post('/{conta_id}/cobrancas')

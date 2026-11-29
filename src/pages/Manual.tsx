@@ -141,6 +141,19 @@ const sections: HelpSection[] = [
     ],
   },
   {
+    id: "acerto",
+    titulo: "Acertar a dívida de um cliente (1.0.44)",
+    texto: "No fiado, dá para receber todo o saldo do cliente ou só uma parte, numa conta só.",
+    itens: [
+      "Em Contas a Receber, a lista Acertar por cliente mostra cada cliente com o total que deve e quantas contas estão em aberto.",
+      "Clique em Acertar e digite o valor recebido: o campo já vem com o total, mas pode ser uma parte.",
+      "Escolha a forma recebida (dinheiro, PIX, débito ou crédito) e confirme. O valor é distribuído da conta mais antiga para a mais nova.",
+      "Exemplo: devia 60 (contas de 10, 20 e 30) e pagou 25. A de 10 fecha, a de 20 fica com 5 e a de 30 continua inteira. O saldo que resta aparece no fim.",
+      "Se alguma conta tiver cobrança pendente na maquininha, o sistema pede para consultar ou cancelar essa cobrança antes do acerto.",
+      "O acerto entra no histórico de cada conta com a forma escolhida e no caixa quando for dinheiro.",
+    ],
+  },
+  {
     id: "produtos",
     titulo: "Produtos e Estoque — unidade, caixa e alteração de preços (1.0.24)",
     texto: "Separe a contagem da nota da forma de venda. Bebida láctea com 54 UN na nota entra como 54 unidades, mesmo chegando em caixas.",

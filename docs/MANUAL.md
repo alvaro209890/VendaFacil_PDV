@@ -32,6 +32,22 @@ Na tela **Produtos**, clique **Como importar XML? Assista ao vídeo**, ou abra
 internet. Use os botões abaixo do vídeo para ir direto a um assunto; também
 pode pausar, abrir em tela cheia ou baixar para guardar.
 
+### Acertar a dívida de um cliente — 1.0.44
+
+Em **Contas a Receber**, a lista **Acertar por cliente** mostra o total que cada
+cliente deve e quantas contas estão em aberto. Clique em **Acertar** para
+receber **todo o saldo ou uma parte**.
+
+- O campo já vem com o total; troque pelo valor que o cliente pagou.
+- Escolha a forma recebida (dinheiro, PIX, débito ou crédito).
+- O valor é distribuído da conta **mais antiga** para a mais nova. Exemplo:
+  devia R$ 60 (contas de 10, 20 e 30) e pagou R$ 25 → a de 10 fecha, a de 20
+  fica com 5 e a de 30 continua inteira; o saldo restante aparece no fim.
+- Se alguma conta tiver cobrança pendente na maquininha, o acerto é recusado
+  até consultar ou cancelar essa cobrança.
+- Dinheiro entra no caixa aberto; cada parcela fica no histórico da conta com a
+  forma escolhida.
+
 ### Painel do dono com senha própria — 1.0.43
 
 O **Dashboard** e os **Relatórios** mostram faturamento, lucro e as últimas
