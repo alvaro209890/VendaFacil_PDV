@@ -2,9 +2,9 @@
 
 Índice de toda a documentação, por público.
 
-**Entrega atual — 1.0.45 instalada no James.** Acerto mensal com PIX, filtros e
-histórico com autoria. [O que mudou, hashes e validação](ATUALIZACAO_1.0.45.md).
+**1.0.46 — quantidade antes do bipe com Shift.** [Atalhos do caixa](MANUAL.md#atalhos-do-caixa).
 
+Anterior: [acerto mensal, PIX, filtros e autoria, 1.0.45](ATUALIZACAO_1.0.45.md).
 Anterior: [senha do painel e acerto por cliente, 1.0.44](ATUALIZACAO_1.0.44.md).
 Anterior: [cadastro fiscal, 1.0.40](ATUALIZACAO_1.0.40.md).
 Anterior: [extrato de compras por cliente, 1.0.39](ATUALIZACAO_1.0.39.md).

@@ -119,6 +119,8 @@ test('U02: leitor e F4 nao alteram carrinho sob janela PIX', async ({ page, requ
   await expect(busca).toBeFocused();
   await page.keyboard.press('F2');
   await expect(page.getByRole('heading', { name: 'PAGAMENTO PIX' })).toBeVisible();
+  await page.keyboard.press('Shift');
+  await expect(page.getByRole('region', { name: 'Quantidade antes do bipe' })).toHaveCount(0);
   await page.keyboard.type(codigo);
   await page.keyboard.press('Enter');
   await expect(quantidade).toHaveValue('1');

@@ -178,6 +178,7 @@ ela sai do total do dia, do caixa, do dashboard e dos relatórios.
 | Tecla | Ação |
 |---|---|
 | Leitor + Enter na busca | Adiciona o código exato (ou primeiro resultado), limpa a busca |
+| Shift sozinho | Abre o cartão de quantidade. Digite a quantidade, pressione Enter e bipe o produto. Esc cancela. |
 | Quantidade antes do bipe | Digite `6*código` e bipe uma vez: entra com 6 unidades (só o `*` multiplica; nome com "12x350" continua busca por nome) |
 | F2 | Finaliza pela mesma validação do botão; não atravessa pagamento em andamento |
 | F3 | Foca e seleciona a quantidade do último item do carrinho |

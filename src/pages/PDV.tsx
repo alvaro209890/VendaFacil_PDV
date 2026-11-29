@@ -39,6 +39,10 @@ const PAGAMENTOS = [
   { value: "fiado", label: "Fiado", icon: <FileText size={18} /> },
 ] as const;
 
+type QuantidadeBipe =
+  | { fase: "digitar"; texto: string; erro?: string }
+  | { fase: "aguardar"; quantidade: number };
+
 type FormaDividida = ParcelaVenda["forma"];
 type LinhaPagamento = { forma: FormaDividida; valor: string };
 type PlanoDividido = {
@@ -80,6 +84,8 @@ export default function PDV() {
   const [janela, setJanela] = useState<JanelaProduto | null>(null);
   const [janelaSalvando, setJanelaSalvando] = useState(false);
   const [busca, setBusca] = useState("");
+  const [quantidadeBipe, setQuantidadeBipe] = useState<QuantidadeBipe | null>(null);
+  const shiftSozinho = useRef<string | null>(null);
   const chaveCarrinho = `vf_carrinho_v1:${useAuthStore((s) => s.user?.id)}`;
   const [carrinho, setCarrinho] = useState<CartItem[]>(() => lerCarrinho(chaveCarrinho));
   const [descontoTexto, setDescontoTexto] = useState("");
@@ -232,6 +238,10 @@ export default function PDV() {
       return;
     }
     if (!window.confirm("Cancelar esta venda e limpar o carrinho?")) return;
+    if (quantidadeBipe) {
+      setQuantidadeBipe(null);
+      setBusca("");
+    }
     setCarrinho([]); setQuantidadesTexto({});
     setDesconto(0);
     setValorRecebido("");
@@ -272,10 +282,14 @@ export default function PDV() {
       return false;
     }
     const existe = carrinho.find(i => linhaCarrinho(i) === linhaCarrinho(novo));
-    const qtd = (existe?.qtd || 0) + quantidade;
+    if (p.vende_por_unidade && !Number.isInteger(quantidade)) {
+      setMsg({ tipo: "erro", texto: "Embalagem e avulso exigem quantidade inteira." });
+      return false;
+    }
+    const qtd = Number(((existe?.qtd || 0) + quantidade).toFixed(3));
     const limite = limiteCarrinho(novo, carrinho);
     if (qtd > limite) {
-      setMsg({tipo:'erro',texto: quantidade > 1
+      setMsg({tipo:'erro',texto: quantidade !== 1
         ? `Estoque insuficiente de "${p.nome}" para ${fmtQtd(quantidade)} ${unidadeCarrinho(novo)}: só cabe ${fmtQtd(limite)} nesta venda.`
         : `Estoque insuficiente de "${p.nome}" para ${modo}.`});
       return false;
@@ -315,9 +329,29 @@ export default function PDV() {
     if (addAoCarrinho(p, modo)) setMsg({ tipo: 'ok', texto: `"${p.nome}" ${criado ? 'cadastrado' : 'atualizado'} e adicionado à venda.` });
   }
 
+  function fecharQuantidadeBipe() {
+    setQuantidadeBipe(null);
+    setBusca("");
+    setMsg(null);
+    buscaRef.current?.focus();
+  }
+
+  function confirmarQuantidadeBipe(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (carrinhoBloqueado || janela || quantidadeBipe?.fase !== "digitar") return;
+    const quantidade = decimalDigitado(quantidadeBipe.texto, 3);
+    if (quantidade === null || quantidade <= 0) {
+      setQuantidadeBipe({ ...quantidadeBipe, erro: "Digite uma quantidade maior que zero, com até 3 casas decimais." });
+      return;
+    }
+    setBusca("");
+    setQuantidadeBipe({ fase: "aguardar", quantidade });
+    buscaRef.current?.focus();
+  }
+
   // Leitor de código de barras / Enter: bipa → adiciona → limpa → mantém o foco.
   function onBuscaKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (carrinhoBloqueado || janela) return;
+    if (carrinhoBloqueado || janela || quantidadeBipe?.fase === "digitar") return;
     if (e.key === "Escape") {
       setBusca("");
       return;
@@ -325,15 +359,28 @@ export default function PDV() {
     if (e.key !== "Enter") return;
     e.preventDefault();
     // "6*código": 6 unidades de uma vez. "6*" sozinho espera o bipe.
-    const { qtd, termo } = lerMultiplicador(e.currentTarget.value);
+    const digitado = e.currentTarget.value;
+    const multiplicador = quantidadeBipe?.fase === "aguardar"
+      ? { qtd: quantidadeBipe.quantidade, termo: digitado.trim() }
+      : lerMultiplicador(digitado);
+    const { qtd, termo } = multiplicador;
     if (!termo) return;
     const exato = todosProdutos.find((p) => (p.codigo_barras && p.codigo_barras === termo) || (p.codigo_barras_unidade && p.codigo_barras_unidade === termo));
+    const modo = exato?.vende_por_unidade && exato.codigo_barras === termo ? "embalagem" : "unidade";
+    if (quantidadeBipe?.fase === "aguardar") {
+      setBusca("");
+      if (!exato) {
+        setMsg({ tipo: "erro", texto: "Código não encontrado. Bipe um produto cadastrado ou pressione Esc para cancelar a quantidade." });
+      } else if (addAoCarrinho(exato, modo, qtd)) {
+        setQuantidadeBipe(null);
+      }
+      return;
+    }
     const confere = (p: Produto) => p.nome.toLowerCase().includes(termo.toLowerCase()) || p.codigo_barras.includes(termo) || !!p.codigo_barras_unidade?.includes(termo);
     // Código exato (mesmo zerado) > parecido com estoque > parecido sem estoque.
     const alvo = exato || produtos.find(confere) || todosProdutos.find(confere);
     setBusca("");
     if (alvo) {
-      const modo = exato?.vende_por_unidade && exato.codigo_barras === termo ? "embalagem" : "unidade";
       // Multiplicador entra com a quantidade pedida; 1 unidade segue o fluxo normal (janela de completar).
       // addAoCarrinho devolve o foco à busca; a janela, se abrir, fica com ele.
       if (qtd > 1) addAoCarrinho(alvo, modo, qtd);
@@ -346,9 +393,24 @@ export default function PDV() {
   }
 
   // Instala antes de pintar, sempre com o estado do render atual (como o clique).
-  // F2 finaliza, F3 quantidade, F4 busca, F6 desconto, F7 pagamento; Esc fecha modal.
+  // Shift sozinho prepara a leitura. F2 finaliza, F3 quantidade do item, F4 busca, F6 desconto, F7 pagamento.
   useLayoutEffect(() => {
+    const cancelarShiftSozinho = () => { shiftSozinho.current = null; };
+
     function onKey(e: KeyboardEvent) {
+      if (e.key === "Shift") {
+        if (!e.repeat) {
+          shiftSozinho.current = !shiftSozinho.current && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing
+            ? e.code : null;
+        }
+        return;
+      }
+      cancelarShiftSozinho();
+      if (e.key === "Escape" && quantidadeBipe && !carrinhoBloqueado && !janela) {
+        e.preventDefault();
+        fecharQuantidadeBipe();
+        return;
+      }
       // Janela de cadastro/entrada aberta: só Esc (fecha); atalhos do caixa esperam.
       if (janela) {
         if (e.key === "Escape") { e.preventDefault(); fecharJanela(); }
@@ -382,8 +444,29 @@ export default function PDV() {
         buscaRef.current?.focus();
       }
     }
+    function onKeyUp(e: KeyboardEvent) {
+      if (e.key !== "Shift") return;
+      const sozinho = shiftSozinho.current === e.code;
+      cancelarShiftSozinho();
+      if (!sozinho || e.shiftKey || carrinhoBloqueado || janela || quantidadeBipe?.fase === "digitar") return;
+      setBusca("");
+      setMsg(null);
+      setQuantidadeBipe({
+        fase: "digitar",
+        texto: quantidadeBipe?.fase === "aguardar" ? String(quantidadeBipe.quantidade).replace(".", ",") : "",
+      });
+    }
+
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("pointerdown", cancelarShiftSozinho);
+    window.addEventListener("blur", cancelarShiftSozinho);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("pointerdown", cancelarShiftSozinho);
+      window.removeEventListener("blur", cancelarShiftSozinho);
+    };
   });
 
   function limparTextoQuantidade(id: string) {
@@ -749,6 +832,10 @@ export default function PDV() {
       setMsg({ tipo: "erro", texto: `Informe o dinheiro recebido. Ainda faltam ${moeda(faltaDinheiro)}.` });
       return;
     }
+    if (quantidadeBipe) {
+      setQuantidadeBipe(null);
+      setBusca("");
+    }
     if (parcelas) {
       const plano = planoDivididoRef.current ?? {
         parcelas,
@@ -1056,7 +1143,7 @@ export default function PDV() {
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
             onKeyDown={onBuscaKeyDown}
-            placeholder="Bipe o código de barras ou busque por nome  ·  6*código = 6 unidades  ·  Enter adiciona"
+            placeholder="Bipe o código de barras ou busque por nome  ·  Shift: quantidade"
             className="w-full pl-12 pr-4 py-4 bg-slate-900/50 backdrop-blur-md border border-slate-800 rounded-2xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all text-sm shadow-xl"
             autoFocus
           />
@@ -1066,6 +1153,46 @@ export default function PDV() {
             <span className="absolute inset-y-0 right-4 hidden md:flex items-center pointer-events-none text-[10px] font-bold text-slate-600 uppercase tracking-wider">F2 finaliza</span>
           )}
         </div>
+
+        {quantidadeBipe && !carrinhoBloqueado && (
+          <section aria-label="Quantidade antes do bipe" className="mb-4 rounded-xl border border-brand-500/40 bg-brand-500/10 p-3 sm:p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-white">Quantidade antes do bipe</h2>
+                {quantidadeBipe.fase === "aguardar" && (
+                  <p role="status" className="mt-1 text-sm text-brand-200">
+                    <strong>{fmtQtd(quantidadeBipe.quantidade)} ×</strong> Bipe o código do produto.
+                  </p>
+                )}
+              </div>
+              <button type="button" onClick={fecharQuantidadeBipe} aria-label="Cancelar quantidade antes do bipe"
+                className="rounded-md p-1 text-slate-300 hover:bg-slate-800 hover:text-white">
+                <X size={18} />
+              </button>
+            </div>
+            {quantidadeBipe.fase === "digitar" && (
+              <form onSubmit={confirmarQuantidadeBipe} className="mt-3">
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="min-w-28 flex-1 text-sm text-slate-200">
+                    Quantidade para o próximo bipe
+                    <input
+                      autoFocus type="text" inputMode="decimal" autoComplete="off" placeholder="Ex.: 6"
+                      value={quantidadeBipe.texto}
+                      onChange={(e) => setQuantidadeBipe({ fase: "digitar", texto: e.target.value })}
+                      aria-invalid={!!quantidadeBipe.erro}
+                      aria-describedby={quantidadeBipe.erro ? "erro-quantidade-bipe" : undefined}
+                      className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-white focus:border-brand-400 focus:outline-none"
+                    />
+                  </label>
+                  <button type="submit" className="rounded-lg bg-brand-600 px-3 py-2 text-sm font-semibold text-white hover:bg-brand-500">
+                    Confirmar
+                  </button>
+                </div>
+                {quantidadeBipe.erro && <p id="erro-quantidade-bipe" role="alert" className="mt-2 text-sm text-red-300">{quantidadeBipe.erro}</p>}
+              </form>
+            )}
+          </section>
+        )}
 
         {/* Grade de produtos */}
         <div data-testid="grade-produtos" className="flex-1 overflow-y-auto rounded-2xl bg-slate-900/30 backdrop-blur-sm border border-slate-800/50 p-4 max-h-[50dvh] lg:max-h-none">

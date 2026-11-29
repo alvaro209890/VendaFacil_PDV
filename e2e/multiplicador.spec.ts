@@ -76,3 +76,69 @@ test('M05: 6* sozinho não vira produto nem cadastro — espera o bipe', async (
   await expect(page.getByRole('heading', { name: /Cadastro rápido|Novo produto|Cadastrar/i })).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: `Quantidade de ${codigo}` })).toHaveCount(0);
 });
+
+
+async function prepararQuantidade(page: Page, quantidade: string) {
+  await page.keyboard.press('Shift');
+  const campo = page.getByRole('textbox', { name: 'Quantidade para o próximo bipe' });
+  await expect(campo).toBeFocused();
+  await page.keyboard.type(quantidade);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('status').filter({ hasText: 'Bipe o código do produto.' })).toBeVisible();
+  await expect(page.getByPlaceholder(/Bipe o código/)).toBeFocused();
+}
+
+test('M06: Shift e Enter preparam uma leitura, o bipe seguinte volta a uma unidade', async ({ page, request }, info) => {
+  const codigo = `MUL-${info.testId}`;
+  await abrirPdv(page, request, codigo);
+  await page.keyboard.press('Shift+A');
+  await expect(page.getByRole('region', { name: 'Quantidade antes do bipe' })).toHaveCount(0);
+  await prepararQuantidade(page, '6');
+  await page.keyboard.type(codigo, { delay: 2 });
+  await page.keyboard.press('Enter');
+  const qtd = page.getByRole('textbox', { name: `Quantidade de ${codigo}` });
+  await expect(qtd).toHaveValue('6');
+  await expect(page.getByText('R$ 30,00').first()).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Quantidade antes do bipe' })).toHaveCount(0);
+  await page.keyboard.type(codigo);
+  await page.keyboard.press('Enter');
+  await expect(qtd).toHaveValue('7');
+});
+
+test('M07: código parcial e falta de estoque preservam a quantidade para corrigir ou cancelar', async ({ page, request }, info) => {
+  const codigo = `MUL-${info.testId}`;
+  await abrirPdv(page, request, codigo, 2);
+  await prepararQuantidade(page, '6');
+  await page.keyboard.type(codigo.slice(0, -1));
+  await page.keyboard.press('Enter');
+  await expect(page.getByText(/Código não encontrado/)).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '6 ×' })).toBeVisible();
+  await page.keyboard.type(codigo);
+  await page.keyboard.press('Enter');
+  await expect(page.getByText(/Estoque insuficiente/)).toBeVisible();
+  await expect(page.getByRole('textbox', { name: `Quantidade de ${codigo}` })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('region', { name: 'Quantidade antes do bipe' })).toHaveCount(0);
+  await page.keyboard.type(codigo);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('textbox', { name: `Quantidade de ${codigo}` })).toHaveValue('1');
+});
+
+test('M08: rejeita quantidade zero e soma frações com vírgula sem perder precisão', async ({ page, request }, info) => {
+  const codigo = `MUL-${info.testId}`;
+  await abrirPdv(page, request, codigo, 0.3);
+  await page.keyboard.press('Shift');
+  const campo = page.getByRole('textbox', { name: 'Quantidade para o próximo bipe' });
+  await expect(campo).toBeFocused();
+  await campo.fill('0');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('alert')).toHaveText(/maior que zero/);
+  await campo.fill('0,1');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type(codigo);
+  await page.keyboard.press('Enter');
+  await prepararQuantidade(page, '0,2');
+  await page.keyboard.type(codigo);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('textbox', { name: `Quantidade de ${codigo}` })).toHaveValue('0.3');
+});
