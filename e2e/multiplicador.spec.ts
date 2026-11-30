@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 
-const api = 'http://127.0.0.1:3121';
+const api = process.env.VF_EMBALAGEM_API || 'http://127.0.0.1:3121';
 // Mesma conta descartável dos outros harnesses, para os arquivos funcionarem em qualquer ordem.
 const fixture = { usuario: 'e2e-carrinho', nome: 'Teste descartável', senha: 'fixture-e2e-carrinho' };
 let token: string;
@@ -141,4 +141,30 @@ test('M08: rejeita quantidade zero e soma frações com vírgula sem perder prec
   await page.keyboard.type(codigo);
   await page.keyboard.press('Enter');
   await expect(page.getByRole('textbox', { name: `Quantidade de ${codigo}` })).toHaveValue('0.3');
+});
+
+test('M09: o Shift enviado pelo leitor com Caps Lock não transforma código em quantidade', async ({ page, request }) => {
+  const codigo = '78947948';
+  await abrirPdv(page, request, codigo);
+  const quantidade = page.getByRole('textbox', { name: `Quantidade de ${codigo}`, exact: true });
+  const painel = page.getByRole('region', { name: 'Quantidade antes do bipe' });
+
+  async function bipar() {
+    await page.keyboard.press('Shift'); // Sequência do leitor quando ocorre a falha no James.
+    for (const digito of codigo) await page.keyboard.press(digito);
+    await page.keyboard.press('Enter');
+  }
+
+  await bipar();
+  await expect(quantidade).toHaveValue('1');
+  await expect(painel).toHaveCount(0);
+
+  await prepararQuantidade(page, '6');
+  await bipar();
+  await expect(quantidade).toHaveValue('7');
+  await expect(painel).toHaveCount(0);
+
+  await bipar();
+  await expect(quantidade).toHaveValue('8');
+  await expect(page.getByText(/Venda finalizada!/)).toHaveCount(0);
 });

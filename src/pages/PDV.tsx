@@ -413,7 +413,15 @@ export default function PDV() {
   function confirmarQuantidadeBipe(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (carrinhoBloqueado || janela || quantidadeBipe?.fase !== "digitar") return;
-    const quantidade = decimalDigitado(quantidadeBipe.texto, 3);
+    const texto = quantidadeBipe.texto.trim();
+    // Com Caps Lock ligado, o leitor pode mandar um Shift isolado antes do GTIN.
+    // Nesse caso o Enter do leitor encerra um bipe normal, de uma unidade.
+    if (/^\d{8,14}$/.test(texto)) {
+      setQuantidadeBipe(null);
+      processarBusca(texto, { somenteCodigo: true });
+      return;
+    }
+    const quantidade = decimalDigitado(texto, 3);
     if (quantidade === null || quantidade <= 0) {
       setQuantidadeBipe({ ...quantidadeBipe, erro: "Digite uma quantidade maior que zero, com até 3 casas decimais." });
       return;
@@ -432,16 +440,21 @@ export default function PDV() {
     }
     if (e.key !== "Enter") return;
     e.preventDefault();
+    processarBusca(e.currentTarget.value, {
+      quantidade: quantidadeBipe?.fase === "aguardar" ? quantidadeBipe.quantidade : undefined,
+    });
+  }
+
+  function processarBusca(digitado: string, opcoes: { quantidade?: number; somenteCodigo?: boolean }) {
     // "6*código": 6 unidades de uma vez. "6*" sozinho espera o bipe.
-    const digitado = e.currentTarget.value;
-    const multiplicador = quantidadeBipe?.fase === "aguardar"
-      ? { qtd: quantidadeBipe.quantidade, termo: digitado.trim() }
+    const multiplicador = opcoes.quantidade !== undefined
+      ? { qtd: opcoes.quantidade, termo: digitado.trim() }
       : lerMultiplicador(digitado);
     const { qtd, termo } = multiplicador;
     if (!termo) return;
     const exato = todosProdutos.find((p) => (p.codigo_barras && p.codigo_barras === termo) || (p.codigo_barras_unidade && p.codigo_barras_unidade === termo));
     const modo = exato?.vende_por_unidade && exato.codigo_barras === termo ? "embalagem" : "unidade";
-    if (quantidadeBipe?.fase === "aguardar") {
+    if (opcoes.quantidade !== undefined) {
       setBusca("");
       if (!exato) {
         setMsg({ tipo: "erro", texto: "Código não encontrado. Bipe um produto cadastrado ou pressione Esc para cancelar a quantidade." });
@@ -452,7 +465,7 @@ export default function PDV() {
     }
     const confere = (p: Produto) => p.nome.toLowerCase().includes(termo.toLowerCase()) || p.codigo_barras.includes(termo) || !!p.codigo_barras_unidade?.includes(termo);
     // Código exato (mesmo zerado) > parecido com estoque > parecido sem estoque.
-    const alvo = exato || produtos.find(confere) || todosProdutos.find(confere);
+    const alvo = exato || (!opcoes.somenteCodigo ? produtos.find(confere) || todosProdutos.find(confere) : undefined);
     setBusca("");
     if (alvo) {
       // Multiplicador entra com a quantidade pedida; 1 unidade segue o fluxo normal (janela de completar).
@@ -536,13 +549,11 @@ export default function PDV() {
       if (e.key !== "Shift") return;
       const sozinho = shiftSozinho.current === e.code;
       cancelarShiftSozinho();
-      if (!sozinho || e.shiftKey || carrinhoBloqueado || janela || quantidadeBipe?.fase === "digitar") return;
+      // Um Shift extra do leitor não pode substituir a quantidade já preparada.
+      if (!sozinho || e.shiftKey || carrinhoBloqueado || janela || quantidadeBipe) return;
       setBusca("");
       setMsg(null);
-      setQuantidadeBipe({
-        fase: "digitar",
-        texto: quantidadeBipe?.fase === "aguardar" ? String(quantidadeBipe.quantidade).replace(".", ",") : "",
-      });
+      setQuantidadeBipe({ fase: "digitar", texto: "" });
     }
 
     window.addEventListener("keydown", onKey);
