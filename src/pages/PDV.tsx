@@ -490,6 +490,20 @@ export default function PDV() {
         if (e.key === "Escape") { e.preventDefault(); fecharJanela(); }
         return;
       }
+      // Um leitor USB envia teclas. Se o foco ficou no fundo da tela ou num
+      // botão, leva o primeiro dígito junto ao devolver o foco para a busca.
+      const alvo = e.target;
+      const campoBusca = buscaRef.current;
+      if (campoBusca && !carrinhoBloqueado && quantidadeBipe?.fase !== "digitar" &&
+          !e.defaultPrevented && !e.isComposing && !e.ctrlKey && !e.altKey && !e.metaKey &&
+          /^\d$/.test(e.key) && alvo instanceof HTMLElement &&
+          !alvo.closest('input:not([type="checkbox"]):not([type="radio"]), textarea, select') &&
+          !alvo.isContentEditable) {
+        e.preventDefault();
+        campoBusca.focus({ preventScroll: true });
+        setBusca(e.key);
+        return;
+      }
       // Estado atual, inclusive enquanto o PIX está carregando.
       if (e.key === "Escape" && !loading) {
         if (pixModal) {

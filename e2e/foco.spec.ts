@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-const api = 'http://127.0.0.1:3121';
+const api = process.env.VF_FOCO_API || 'http://127.0.0.1:3121';
 const fixture = { usuario: 'e2e-carrinho', nome: 'Teste descartável', senha: 'fixture-e2e-carrinho' };
 let token: string;
 
@@ -29,6 +29,43 @@ test('U04: adicionar pelo botao devolve foco ao leitor', async ({ page }, info) 
   await page.getByRole('button', { name: new RegExp(codigo) }).click();
   await expect(page.getByText('Total a Pagar', { exact: true })).toBeVisible();
   await expect(page.getByPlaceholder(/Bipe o código/)).toBeFocused();
+});
+
+test('U04: bipe recupera a busca após clicar fora ou escolher pagamento', async ({ page, request }, info) => {
+  const codigo = '07896002111508';
+  const nome = `Leitor-${info.testId}`;
+  const cadastro = await request.post(`${api}/api/produtos`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { nome, codigo_barras: codigo, preco_venda: 5, preco_custo: 2, estoque: 20 },
+  });
+  expect(cadastro.status()).toBe(201);
+  await page.reload();
+  await expect(page.getByRole('button', { name: new RegExp(nome) })).toBeVisible();
+
+  const busca = page.getByPlaceholder(/Bipe o código/);
+  const quantidade = page.getByRole('textbox', { name: `Quantidade de ${nome}`, exact: true });
+  await busca.fill('termo anterior');
+  await page.getByRole('heading', { name: 'CARRINHO' }).click();
+  await expect(busca).not.toBeFocused();
+
+  for (const digito of codigo) await page.keyboard.press(digito);
+  await page.keyboard.press('Enter');
+  await expect(quantidade).toHaveValue('1');
+  await expect(busca).toBeFocused();
+  await expect(busca).toBeEmpty();
+
+  await page.getByRole('button', { name: 'Débito', exact: true }).click();
+  await expect(busca).not.toBeFocused();
+  for (const digito of codigo) await page.keyboard.press(digito);
+  await page.keyboard.press('Enter');
+  await expect(quantidade).toHaveValue('2');
+
+  await page.keyboard.press('F3');
+  await expect(quantidade).toBeFocused();
+  await page.keyboard.press('3');
+  await page.keyboard.press('Enter');
+  await expect(quantidade).toHaveValue('3');
+  await expect(page.getByText(/Venda finalizada!/)).toHaveCount(0);
 });
 
 for (const forma of ['botao', 'Escape']) {
