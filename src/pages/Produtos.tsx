@@ -131,6 +131,21 @@ const fatorSeguro = (v: number | string | undefined) => {
 const fmtQtd = (v: number) => Number(v || 0).toLocaleString("pt-BR", { maximumFractionDigits: 3 });
 const fmtReais = (v: number) => Number(v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
+/** Unidade da nota que nunca é nome de embalagem: peso/volume/contagem avulsa.
+ * O backend rejeita os mesmos valores em `unidade_compra` (validar_embalagem);
+ * a tela espelha a regra para não deixar o operador confirmar e tomar 400. */
+const UNIDADES_NAO_EMBALAGEM = new Set(["UN", "KG", "G", "LT", "ML"]);
+function compraValidaComoEmbalagem(valor?: string | null): boolean {
+  const v = (valor || "").trim().toUpperCase();
+  return !!v && !UNIDADES_NAO_EMBALAGEM.has(v);
+}
+function embalagemAoAbrir(next: ItemImport): string {
+  if (compraValidaComoEmbalagem(next.unidade_compra)) return (next.unidade_compra || "").trim().toUpperCase();
+  if (compraValidaComoEmbalagem(next.embalagem_sugerida)) return (next.embalagem_sugerida || "").trim().toUpperCase();
+  if (compraValidaComoEmbalagem(next.unidade_xml)) return (next.unidade_xml || "").trim().toUpperCase();
+  return embalagemDoNome(next.nome || "");
+}
+
 /** O item tem cara de caixa/fardo e merece a pergunta de embalagem aberta. */
 function itemDeEmbalagem(it: ItemImport): boolean {
   return (it.unidade_xml || "UN") !== "UN" || !!it.sinais_embalagem?.length
@@ -368,10 +383,7 @@ export default function ProdutosPage() {
           // vende_por_unidade continua false aqui de propósito: é o payload que
           // liga as duas formas. Setar agora desabilitaria Qtd/emb. na tela.
           next.unidade = "UN";
-          if (!next.unidade_compra || next.unidade_compra === "UN") {
-            next.unidade_compra = next.embalagem_sugerida || embalagemDoNome(next.nome)
-              || (next.unidade_xml && next.unidade_xml !== "UN" ? next.unidade_xml : "CX");
-          }
+          next.unidade_compra = embalagemAoAbrir(next);
         }
       }
       if (campo === "confirmar_abertura" || campo === "nota_em_embalagem") {
@@ -402,10 +414,7 @@ export default function ProdutosPage() {
       if (modo === "aberta") {
         next.confirmar_abertura = true;
         next.unidade = "UN";
-        if (!next.unidade_compra || next.unidade_compra === "UN") {
-          next.unidade_compra = next.embalagem_sugerida || embalagemDoNome(next.nome)
-            || (next.unidade_xml && next.unidade_xml !== "UN" ? next.unidade_xml : "CX");
-        }
+        next.unidade_compra = embalagemAoAbrir(next);
       } else {
         next.confirmar_abertura = false;
         next.vende_por_unidade = false;
@@ -495,8 +504,8 @@ export default function ProdutosPage() {
           return;
         }
       }
-      if (it.confirmar_abertura && (!(Number(it.preco_embalagem) > 0) || !(Number(it.preco_unidade) > 0) || !Number.isInteger(it.quantidade_por_embalagem) || !it.unidade_compra || it.unidade_compra === 'UN')) {
-        setImportMsg({tipo:'erro',texto:`${rotuloItem}: informe a embalagem, quantas unidades vêm dentro (número inteiro) e os dois preços maiores que zero.`}); return;
+      if (it.confirmar_abertura && (!(Number(it.preco_embalagem) > 0) || !(Number(it.preco_unidade) > 0) || !Number.isInteger(it.quantidade_por_embalagem) || !compraValidaComoEmbalagem(it.unidade_compra))) {
+        setImportMsg({tipo:'erro',texto:`${rotuloItem}: informe um nome de embalagem válido (ex.: CX, FD, PCT — não "${it.unidade_compra || "vazio"}"), quantas unidades vêm dentro (número inteiro) e os dois preços maiores que zero.`}); return;
       }
     }
     setImportBusy(true);

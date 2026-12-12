@@ -3,6 +3,10 @@
 Sistema de **Ponto de Venda (PDV)** para mercadinhos e pequenos comércios,
 distribuído como **executável único (.exe)** com controle central de licenças.
 
+**1.0.51 instalada no James (12/12/2026):** nota em KG (ex.: FRICO) não trava mais a importação
+ao escolher "caixa fechada e unidade" — a tela troca a embalagem pré-preenchida de KG, e o erro
+do servidor agora nomeia o item e o campo. [Atualização e hashes](docs/ATUALIZACAO_1.0.51.md).
+
 **1.0.48 — defeitos do caixa corrigidos.** Venda com NFC-e não segura mais o servidor, o fiscal
 manual idem, o launcher não abre segunda janela e o instalador troca o executável sem depender
 de ninguém fechar o app. [Atualização e hashes](docs/ATUALIZACAO_1.0.48.md).

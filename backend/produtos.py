@@ -158,11 +158,16 @@ def validar_embalagem(p: dict):
     if not p.get("vende_por_unidade"):
         return
     fator = p.get("quantidade_por_embalagem", 1)
-    if (_norm_unidade(p.get("unidade")) != "UN" or not (p.get("unidade_compra") or "").strip()
-            or _norm_unidade(p.get("unidade_compra")) in {"UN", "KG", "G", "LT", "ML"}
-            or fator <= 0 or not float(fator).is_integer()
-            or p.get("preco_embalagem", 0) <= 0 or p.get("preco_unidade", 0) <= 0):
-        raise HTTPException(status_code=400, detail="Informe embalagem, quantidade inteira e os dois preços maiores que zero; estoque em UN.")
+    compra = (p.get("unidade_compra") or "").strip()
+    if _norm_unidade(p.get("unidade")) != "UN":
+        raise HTTPException(status_code=400, detail="Para vender embalagem e unidade, o estoque fica em UN: troque a unidade de estoque para UN.")
+    if not compra or _norm_unidade(compra) in {"UN", "KG", "G", "LT", "ML"}:
+        raise HTTPException(status_code=400, detail=(f"Embalagem inválida ({compra or 'vazia'}): informe o nome da embalagem vendida fechada "
+            "(ex.: CX, FD, PCT), diferente de UN/KG/G/LT/ML."))
+    if fator <= 0 or not float(fator).is_integer():
+        raise HTTPException(status_code=400, detail="Quantidade por embalagem deve ser um número inteiro maior que zero.")
+    if p.get("preco_embalagem", 0) <= 0 or p.get("preco_unidade", 0) <= 0:
+        raise HTTPException(status_code=400, detail="Informe os dois preços maiores que zero: preço da embalagem e preço da unidade.")
     if p.get("codigo_barras_unidade") and p.get("codigo_barras_unidade") == p.get("codigo_barras"):
         raise HTTPException(status_code=400, detail="Os códigos da embalagem e da unidade devem ser diferentes.")
 
@@ -400,7 +405,11 @@ async def importar_xml_confirmar(data: ConfirmarImportacao, request: Request):
             # Caixa + unidade sempre guarda estoque em UN, mesmo com a nota em CX
             # (a tela manda a unidade da nota e isso recusava toda nota em caixa).
             normalizado["unidade"] = "UN"
-            validar_embalagem(normalizado)
+            try:
+                validar_embalagem(normalizado)
+            except HTTPException as exc:
+                raise HTTPException(status_code=exc.status_code,
+                                    detail=f"Item “{item.nome}”: {exc.detail}") from exc
             if not item.confirmar_abertura or item.quantidade_xml is None or item.valor_unitario_xml is None:
                 raise HTTPException(
                     status_code=400,

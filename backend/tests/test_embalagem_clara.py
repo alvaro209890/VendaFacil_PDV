@@ -113,3 +113,29 @@ def test_modo_embalagem_exige_os_dois_precos(client, auth):
                    quantidade_por_embalagem=20)
     assert r.status_code == 400
     assert 'dois preços' in r.json()['detail']
+
+
+def test_embalagem_com_unidade_de_peso_reprova_nomeando_item_e_campo(client, auth):
+    # Nota FRICO em KG (12/12/2026 no James): a tela deixava unidade_compra='KG'
+    # ao escolher "caixa fechada e unidade"; o 400 genérico não dizia o campo.
+    it = _preview(client, auth, _xml('LINGUICA FRANGO BAND CONG', 'KG', 5, 20.99,
+                                     utrib='KG', qtrib='5', ean='0710535112009'))
+    assert it['unidade_compra'] == 'KG'
+    r = _confirmar(client, auth, it, modo_entrada='embalagem', vende_por_unidade=True,
+                   confirmar_abertura=True, unidade='UN', unidade_compra='KG',
+                   quantidade_por_embalagem=1, preco_embalagem=25.0, preco_unidade=25.0)
+    assert r.status_code == 400, r.text
+    detail = r.json()['detail']
+    assert 'LINGUICA FRANGO BAND CONG' in detail
+    assert 'Embalagem inválida (KG)' in detail
+
+
+def test_embalagem_trocada_de_kg_para_cx_passa(client, auth):
+    it = _preview(client, auth, _xml('LINGUICA SUINA BAND CONG', 'KG', 5, 20.99,
+                                     utrib='KG', qtrib='5', ean='0710535112016'))
+    r = _confirmar(client, auth, it, modo_entrada='embalagem', vende_por_unidade=True,
+                   confirmar_abertura=True, unidade='UN', unidade_compra='CX',
+                   quantidade_por_embalagem=1, preco_embalagem=25.0, preco_unidade=25.0)
+    assert r.status_code == 200, r.text
+    p = _produto(client, auth, 'LINGUICA SUINA BAND CONG')
+    assert p['unidade_compra'] == 'CX' and p['vende_por_unidade'] == 1 and p['estoque'] == 5
