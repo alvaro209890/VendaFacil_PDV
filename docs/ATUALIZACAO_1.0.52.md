@@ -73,5 +73,11 @@ Instalador gerado pelo Actions na tag `v1.0.52` e anexado à Release:
 
 ## Instalação
 
-Pendente no James em 25/12/2026, 12h20 de Brasília. Quem instalar registra aqui a
-data, o `/health` 1.0.52 e como a cobrança presa foi resolvida.
+Instalada no James em 25/12/2026, 14h57 no horário da loja, por cima da 1.0.51. `/health`
+respondeu 1.0.52, a janela do caixa reabriu com o login mantido e o banco ficou com
+integridade `ok` e as mesmas contagens de antes. Cópia do banco em
+`dados\backups\manual-20261225-1457-antes-1.0.52`.
+
+A cobrança presa **não** foi alterada: só a loja sabe de qual venda ela é. A tela
+pergunta no próximo cartão. Falta confirmar a primeira cobrança real na Point com
+esta versão.
