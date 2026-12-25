@@ -54,11 +54,24 @@ o login e a senha da loja**.
 
 ## Verificação
 
+- Trava reproduzida no `.exe` 1.0.51 (mesma mensagem da foto) com dados descartáveis.
+  Os mesmos dados abertos no `.exe` 1.0.52 publicado saem pelas duas opções da tela.
 - Backend: **606** testes aprovados (9 de homologação fora da seleção), 5 novos.
-- Tela: 6 testes novos em `e2e/cobranca-sem-venda.spec.ts` (mesmo valor sem cobrar
-  de novo, valor diferente, confirmação, falha ao liberar, venda dividida e lista).
-- Build e roteiro do executável: ver a seção de instalação.
+- Tela: **138** testes de navegador aprovados, 6 novos em
+  `e2e/cobranca-sem-venda.spec.ts` (mesmo valor sem cobrar de novo, valor diferente,
+  confirmação, falha ao liberar, venda dividida e lista).
+- Roteiro do executável com `--chromium`: 49 requisições HTTP, 0 respostas 5xx.
+  Migração 1.0.51 → 1.0.52: contagens iguais antes e depois.
+- Não testado: cobrança real na Point com esta versão.
+
+Instalador gerado pelo Actions na tag `v1.0.52` e anexado à Release:
+
+| Artefato | SHA-256 |
+| --- | --- |
+| `VendaFacilPDV-Setup-1.0.52.exe` | `AD0A63B436CC6FA71AF3228E16ED0472BD782311104C5EE9D84ECF2730AC05AD` |
+| `VendaFacilPDV.exe` | `C1267148F526AF2506413C75AB36AD67FE591159FC6EFD790DDF4A47A042E1C9` |
 
 ## Instalação
 
-Pendente no James até alguém registrar aqui a data e o `/health` 1.0.52.
+Pendente no James em 25/12/2026, 12h20 de Brasília. Quem instalar registra aqui a
+data, o `/health` 1.0.52 e como a cobrança presa foi resolvida.
