@@ -27,9 +27,15 @@ class Pdv:
         self.requisicoes = self.erros_5xx = 0
 
     def iniciar(self) -> dict:
-        with socket.socket() as teste:
-            if teste.connect_ex(("127.0.0.1", 3021)) == 0:
+        # Ao reiniciar, o Windows pode levar um instante para soltar a porta do processo encerrado.
+        limite = time.monotonic() + 10
+        while True:
+            with socket.socket() as teste:
+                if teste.connect_ex(("127.0.0.1", 3021)) != 0:
+                    break
+            if time.monotonic() >= limite:
                 raise RuntimeError("Porta de teste 3021 ocupada.")
+            time.sleep(0.3)
         ignoradas = {"pythonpath", "vendafacil_jwt_secret", "http_proxy", "https_proxy",
                      "all_proxy", "no_proxy", "requests_ca_bundle", "curl_ca_bundle"}
         ambiente = {k: v for k, v in os.environ.items() if k.lower() not in ignoradas}

@@ -54,4 +54,15 @@ O servidor e o banco não mudaram: dá para voltar à 1.0.52 sem migração.
 
 ## Instalação
 
-Em andamento em 25/12/2026.
+Instalada no James em 25/12/2026, 15h48 no horário da loja, por cima da 1.0.52. `/health` 1.0.53,
+login mantido, banco com integridade `ok`, zero erro no registro. Cópia do banco em
+`dados\backups\manual-20261225-1547-antes-1.0.53`. Na 1.0.52 um débito real já tinha passado e virado
+venda. Falta ver uma venda dividida real na 1.0.53.
+
+O programa publicado passou nos 8 testes de `venda-aberta` e no roteiro com `--chromium`
+(47 requisições, 0 respostas 5xx). O roteiro agora espera a porta ser solta ao reiniciar.
+
+| Artefato | SHA-256 |
+| --- | --- |
+| `VendaFacilPDV-Setup-1.0.53.exe` | `30E2952DBEB9C5E50D37BC28F5D4774FEDE99AED7C98E83F8782A0E510226D37` |
+| `VendaFacilPDV.exe` | `ABB53AF05ACEFB1C8A47755A64D384905092526A5DA1109358E6EE9CD65AC907` |
