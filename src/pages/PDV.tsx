@@ -17,10 +17,12 @@ import {
 import {
   ApiError, listarProdutos, checkout, gerarPixQrCode, listarClientes,
   getConfigMaquininha, criarCobrancaMaquininha, consultarCobrancaMaquininha,
-  cancelarCobrancaMaquininha, getConfigFiscal, getAtivacaoStatus,
+  cancelarCobrancaMaquininha, liberarCobrancaSemVenda, getConfigFiscal, getAtivacaoStatus,
   criarCobrancaPixMp, consultarCobrancaPixMp, confirmarVendaPixMp, getPixMpStatus,
 } from "../lib/api";
-import type { Produto, PixQrCodeResponse, Cliente, PagamentoEletronico, PixMpCobranca, ParcelaVenda } from "../lib/api";
+import type {
+  Produto, PixQrCodeResponse, Cliente, PagamentoEletronico, PixMpCobranca, ParcelaVenda, CobrancaSemVenda,
+} from "../lib/api";
 import { imprimirRecibo, getLarguraRecibo, setLarguraRecibo } from "../lib/recibo";
 import type { ReciboData } from "../lib/recibo";
 import Mascote from "../components/Mascote";
@@ -30,6 +32,7 @@ import JanelaProdutoModal from "../components/JanelaProduto";
 import type { JanelaProduto } from "../components/JanelaProduto";
 import type { CartItem } from "../lib/carrinho";
 import { lerNumeroPtBr as decimalDigitado, moeda, decimal2 } from "../lib/numeros";
+import { rotuloForma } from "../lib/rotulos";
 
 const PAGAMENTOS = [
   { value: "dinheiro", label: "Dinheiro", icon: <Banknote size={18} /> },
@@ -189,6 +192,9 @@ export default function PDV() {
     forma?: string;
     valor?: number;
     permiteManual?: boolean;
+    // Cartão aprovado antes que ficou sem venda: o operador resolve aqui mesmo.
+    semVenda?: CobrancaSemVenda;
+    erroLiberar?: string;
   } | null>(null);
   const maqPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const maqTentativaRef = useRef<TentativaPoint | null>(null);
@@ -990,9 +996,9 @@ export default function PDV() {
         if (ativa()) void fn();
       }, atraso);
     };
-    const encerrar = (erro?: string, permiteManual = cartao && !plano) => {
+    const encerrar = (erro?: string, permiteManual = cartao && !plano, semVenda?: CobrancaSemVenda) => {
       maqTentativaRef.current = null;
-      setMaqModal(erro ? { fase: "erro", forma, valor, erro, permiteManual } : null);
+      setMaqModal(erro ? { fase: "erro", forma, valor, erro, permiteManual, semVenda } : null);
     };
 
     async function consultar(intentId: string, enviadoEm: number) {
@@ -1061,7 +1067,9 @@ export default function PDV() {
         const atraso = ATRASOS_REENVIO_POINT[falhasEnvio++];
         const mensagem = (err as Error).message;
         if (!envioIncerto && (!transitorio || atraso === undefined || tentativa.cancelar)) {
-          encerrar(tentativa.cancelar ? undefined : mensagem, cartao && !plano && status !== 409);
+          const semVenda = err instanceof ApiError && err.codigo === "cobranca_sem_venda"
+            ? err.detalhe?.cobranca as CobrancaSemVenda | undefined : undefined;
+          encerrar(tentativa.cancelar ? undefined : mensagem, cartao && !plano && status !== 409, semVenda);
           return;
         }
         const podeReenviar = Date.now() - inicio < LIMITE_REENVIO_POINT_MS;
@@ -1098,7 +1106,52 @@ export default function PDV() {
     await confirmarVenda("Cartão manual (sem cobrança integrada)");
   }
 
-  async function confirmarVenda(obsExtra?: string) {
+  // Mesmo valor da venda (ou da parcela) na tela: pode ser o pagamento dela. Na
+  // venda dividida o servidor ainda exige a mesma forma da parcela.
+  const semVendaServe = (() => {
+    const c = maqModal?.semVenda;
+    if (!c?.pagamento.payment_id || !c.forma || centavos(c.valor) !== centavos(maqModal?.valor ?? 0)) return false;
+    return !planoDivididoRef.current || c.forma === maqModal?.forma;
+  })();
+
+  /** O cartão aprovado é desta venda: registra com ele, sem passar o cartão de novo. */
+  async function usarCobrancaSemVenda() {
+    const c = maqModal?.semVenda;
+    if (!c || !c.forma || !semVendaServe || maqTentativaRef.current || loading) return;
+    const plano = planoDivididoRef.current;
+    setMaqModal(null);
+    if (plano) {
+      concluirParcela(plano, { pagamento: c.pagamento });
+      return;
+    }
+    maqCheckoutRef.current = crypto.randomUUID();
+    maqPagamentoRef.current = c.pagamento;
+    setPagamento(c.forma);
+    await confirmarVenda(`MP Point: ${c.pagamento.payment_id}`, c.forma);
+  }
+
+  /** O cartão aprovado é de outra venda: tira a trava e cobra esta. */
+  async function liberarECobrar() {
+    const c = maqModal?.semVenda;
+    if (!c || maqTentativaRef.current || loading) return;
+    if (semVendaServe && !window.confirm(
+      `Já existe um cartão de ${moeda(c.valor)} aprovado, o mesmo valor desta venda. Cobrar o cliente de novo?`,
+    )) return;
+    setLoading(true);
+    try {
+      await liberarCobrancaSemVenda(c.id);
+    } catch (err) {
+      setMaqModal(m => m && { ...m, erroLiberar: `Não deu para liberar o caixa. ${(err as Error).message}` });
+      return;
+    } finally {
+      setLoading(false);
+    }
+    const plano = planoDivididoRef.current;
+    if (plano) await avancarPagamentoDividido(plano);
+    else await iniciarCobrancaMaquininha();
+  }
+
+  async function confirmarVenda(obsExtra?: string, formaPaga: string = pagamento) {
     if (checkoutEmCursoRef.current) return;
     const plano = planoDivididoRef.current;
     setLoading(true);
@@ -1123,7 +1176,7 @@ export default function PDV() {
       const resp = await checkout({
         itens: carrinho.map((i) => ({ produto_id: i.id, quantidade: i.qtd, modo_venda: i.modo_venda })),
         desconto,
-        forma_pagamento: plano ? undefined : pagamento,
+        forma_pagamento: plano ? undefined : formaPaga,
         pagamentos: plano?.parcelas,
         referencia_checkout: plano?.referencia ?? maqCheckoutRef.current ?? undefined,
         dinheiro_recebido: usaDinheiro ? recebidoDinheiro : undefined,
@@ -2011,6 +2064,56 @@ export default function PDV() {
                   >
                     CANCELAR
                   </button>
+                </>
+              ) : maqModal.semVenda ? (
+                <>
+                  <AlertCircle size={40} className="mx-auto text-amber-400 mb-3" />
+                  <p className="text-white font-black text-base mb-2">CARTÃO APROVADO SEM VENDA</p>
+                  <p className="text-amber-300 text-sm font-bold mb-2">
+                    {moeda(maqModal.semVenda.valor)}
+                    {maqModal.semVenda.forma && ` no ${rotuloForma(maqModal.semVenda.forma)}`}
+                    {" em "}
+                    {new Date(maqModal.semVenda.criado_em).toLocaleString("pt-BR", {
+                      day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+                    })}
+                  </p>
+                  <p className="text-slate-400 text-xs mb-5 leading-snug">
+                    Esse dinheiro entrou no Mercado Pago, mas a venda não foi registrada.{" "}
+                    {semVendaServe
+                      ? "O valor é igual ao desta venda: se for o mesmo cliente, não cobre de novo."
+                      : planoDivididoRef.current
+                        ? "O valor ou a forma é diferente desta parcela."
+                        : `Se for desta venda, feche, acerte os itens até o total dar ${moeda(maqModal.semVenda.valor)} e finalize de novo.`}
+                  </p>
+                  {maqModal.erroLiberar && (
+                    <p className="text-red-400 text-xs font-bold mb-4">{maqModal.erroLiberar}</p>
+                  )}
+                  <div className="flex flex-col gap-3">
+                    {semVendaServe && <button
+                      onClick={() => void usarCobrancaSemVenda()}
+                      disabled={loading}
+                      className="w-full px-4 py-4 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-2xl text-xs font-black uppercase tracking-wide transition-all shadow-lg shadow-emerald-900/20"
+                    >
+                      É desta venda: registrar sem cobrar
+                    </button>}
+                    <button
+                      onClick={() => void liberarECobrar()}
+                      disabled={loading}
+                      className="w-full px-4 py-4 bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white rounded-2xl text-xs font-black uppercase tracking-wide transition-all"
+                    >
+                      É de outra venda: cobrar {moeda(maqModal.valor ?? total)}
+                    </button>
+                    <button
+                      onClick={cancelarCobrancaMaq}
+                      disabled={loading}
+                      className="w-full px-4 py-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-400 rounded-2xl text-xs font-black uppercase tracking-widest transition-all"
+                    >
+                      Fechar
+                    </button>
+                  </div>
+                  <p className="text-slate-500 text-[11px] mt-4 leading-snug">
+                    Na dúvida, confira no app do Mercado Pago antes de passar o cartão.
+                  </p>
                 </>
               ) : (
                 <>

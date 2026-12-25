@@ -5,7 +5,7 @@ O login da loja é controlado centralmente pelo Painel SaaS (na VPS). O PDV:
   2. Guarda o resultado em dados/conta.json (token + validade + status).
   3. Revalida online periodicamente (padrão a cada 12h) quando há internet; nos
      logins entre uma revalidação e outra usa o cache (instantâneo, sem rede).
-     Offline, continua funcionando dentro de um período de carência (padrão 30
+     Offline, continua funcionando dentro de um período de carência (padrão 60
      dias). Se a conta estiver bloqueada/vencida no cache, revalida sempre, para
      o desbloqueio/renovação aplicar assim que reconectar.
   4. Se você bloquear/expirar a conta no painel, na próxima revalidação online
@@ -33,7 +33,10 @@ PAINEL_URL = (
     if "VENDAFACIL_PAINEL_URL" in os.environ
     else _PAINEL_PADRAO
 ).rstrip("/")
-CARENCIA_DIAS = int(os.environ.get("VENDAFACIL_CARENCIA_DIAS", "30"))
+# 60 e não 30 (25/12/2026): com o painel fora do ar desde 02/12, uma loja em dia e
+# com internet pararia de vender em 01/01. A folga cobre queda do nosso lado; conta
+# bloqueada ou vencida no painel continua travando na hora.
+CARENCIA_DIAS = int(os.environ.get("VENDAFACIL_CARENCIA_DIAS", "60"))
 # De quanto em quanto tempo revalidar online quando a licença está saudável.
 # Entre uma revalidação e outra, o login usa o cache (instantâneo, sem rede).
 REVALIDA_INTERVALO_HORAS = int(os.environ.get("VENDAFACIL_REVALIDA_HORAS", "12"))

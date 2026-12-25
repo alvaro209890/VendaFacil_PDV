@@ -14,7 +14,7 @@ Cada loja tem uma conta no Painel com:
 No PDV (offline-first): quando há internet, o `.exe` revalida a licença no Painel
 e guarda o resultado. Se a conta estiver **bloqueada** ou a **licença vencida**,
 na próxima revalidação online o PDV trava. Sem internet, segue por um período de
-**carência** (padrão 30 dias) e depois trava.
+**carência** (padrão 60 dias) e depois trava.
 
 ## Fluxo mensal (sugestão)
 

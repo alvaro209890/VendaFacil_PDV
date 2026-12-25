@@ -1396,6 +1396,32 @@ class Database:
             row = self._conn.execute(sql + " ORDER BY id DESC LIMIT 1", (user_id, *anteriores)).fetchone()
         return dict(row) if row else None
 
+    def cobrancas_sem_venda(self, user_id: int, limit: int = 50) -> list[dict[str, Any]]:
+        """Cartões aprovados que não viraram venda: os que travam o caixa
+        ('approved') e os que o operador já liberou ('conferida')."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM cobrancas_maquininha WHERE user_id = ? AND venda_id IS NULL "
+                "AND status IN ('approved', 'conferida') ORDER BY id DESC LIMIT ?", (user_id, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def liberar_cobranca_sem_venda(self, user_id: int, cobranca_id: int) -> dict[str, Any] | None:
+        """O operador conferiu que a cobrança é de outra venda: tira a trava do caixa.
+
+        Não apaga nem cria venda. A linha fica como 'conferida' para o dono conciliar
+        com o Mercado Pago. Repetir o pedido devolve o mesmo resultado."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE cobrancas_maquininha SET status = 'conferida' "
+                "WHERE id = ? AND user_id = ? AND status = 'approved' AND venda_id IS NULL",
+                (cobranca_id, user_id),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM cobrancas_maquininha WHERE id = ? AND user_id = ?", (cobranca_id, user_id),
+            ).fetchone()
+        return dict(row) if row else None
+
     def salvar_cobranca_aprovada(self, user_id: int, order_id: str, payment_id: str,
                                  valor: float, forma: str, comprovante: str, agora: str) -> None:
         with self._lock, self._conn:

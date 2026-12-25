@@ -467,13 +467,61 @@ async def diagnostico(request: Request) -> dict:
     }
 
 
+_FORMA_POINT = {"debit_card": "debito", "credit_card": "credito", "qr": "pix",
+                "debito": "debito", "credito": "credito", "pix": "pix"}
+
+
+def _cobranca_front(c: dict[str, Any]) -> dict[str, Any]:
+    """Cobrança aprovada sem venda, do jeito que a tela usa para resolver."""
+    try:
+        pagamento = json.loads(c.get("comprovante") or "{}")
+    except ValueError:
+        pagamento = {}
+    if not isinstance(pagamento, dict):
+        pagamento = {}
+    pagamento["payment_id"] = c["payment_id"]
+    return {
+        "id": c["id"],
+        "valor": c["valor"],
+        "forma": _FORMA_POINT.get(c["forma"], ""),
+        "criado_em": c["criado_em"],
+        "status": c["status"],
+        "pagamento": pagamento,
+    }
+
+
+@router.get("/cobrancas-sem-venda")
+def listar_cobrancas_sem_venda(request: Request) -> dict:
+    """Cartões aprovados que não viraram venda, para conferir com o Mercado Pago."""
+    return {"cobrancas": [_cobranca_front(c) for c in db.cobrancas_sem_venda(_auth(request))]}
+
+
+@router.post("/cobrancas-sem-venda/{cobranca_id}/liberar")
+def liberar_cobranca_sem_venda(cobranca_id: int, request: Request) -> dict:
+    cobranca = db.liberar_cobranca_sem_venda(_auth(request), cobranca_id)
+    if not cobranca:
+        raise HTTPException(status_code=404, detail="Cobrança não encontrada.")
+    logger.info(
+        "cobranca_sem_venda_liberada id=%s payment_id=%s valor=%s status=%s venda_id=%s",
+        cobranca["id"], cobranca["payment_id"], cobranca["valor"], cobranca["status"], cobranca["venda_id"],
+    )
+    return {"cobranca": _cobranca_front(cobranca)}
+
+
 @router.post("/cobranca")
 def criar_cobranca(data: CobrancaInput, request: Request) -> dict:
     user_id = _auth(request)
-    if db.cobranca_aprovada_sem_venda(user_id, data.pagamentos_anteriores):
+    pendente = db.cobranca_aprovada_sem_venda(user_id, data.pagamentos_anteriores)
+    if pendente:
+        # A tela recebe a cobrança junto para o operador resolver ali: usar nesta
+        # venda ou liberar. Só recusar deixava o cartão travado para sempre.
         raise HTTPException(
             status_code=409,
-            detail="Há uma cobrança aprovada sem venda. Conclua essa venda antes de cobrar de novo.",
+            detail={
+                "codigo": "cobranca_sem_venda",
+                "mensagem": "Há uma cobrança aprovada sem venda. Conclua essa venda antes de cobrar de novo.",
+                "cobranca": _cobranca_front(pendente),
+            },
         )
     referencia = data.venda_uuid or f"venda-{uuid.uuid4().hex[:8]}"
     forma = (data.forma or "credito").lower()
@@ -541,12 +589,14 @@ def consultar_cobranca(payment_intent_id: str, request: Request) -> dict:
     if state == "FINISHED":
         pagamento = dados_fiscais_pagamento(resp, cli)
         out["pagamento_fiscal"] = pagamento
-        from auth import _agora
-        db.salvar_cobranca_aprovada(
-            _auth(request), str(resp.get("id") or payment_intent_id),
-            str(pgto.get("id") or ""), float(pgto.get("amount") or 0),
-            str(out.get("payment_type") or ""), json.dumps(pagamento, ensure_ascii=False), _agora(),
-        )
+        # Sem o identificador nada consegue vincular a cobrança a uma venda: ela
+        # ficaria travando o caixa. A tela segue consultando até ele chegar.
+        if pgto.get("id"):
+            db.salvar_cobranca_aprovada(
+                _auth(request), str(resp.get("id") or payment_intent_id),
+                str(pgto["id"]), float(pgto.get("amount") or 0),
+                str(out.get("payment_type") or ""), json.dumps(pagamento, ensure_ascii=False), _agora(),
+            )
     return out
 
 

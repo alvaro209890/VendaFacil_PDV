@@ -44,11 +44,13 @@ export function clearPainelSessao() {
 export class ApiError extends Error {
   readonly status: number;
   readonly codigo?: string;
+  readonly detalhe?: Record<string, unknown>;
 
-  constructor(message: string, status: number, codigo?: string) {
+  constructor(message: string, status: number, codigo?: string, detalhe?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.codigo = codigo;
+    this.detalhe = detalhe;
   }
 }
 
@@ -66,7 +68,8 @@ async function request(path: string, options: RequestInit = {}) {
   const data = await readJson(res);
 
   if (!res.ok) {
-    throw new ApiError(errorMessageFromResponse(data, res.status), res.status, data?.detail?.codigo);
+    const detalhe = typeof data?.detail === "object" && data.detail !== null ? data.detail : undefined;
+    throw new ApiError(errorMessageFromResponse(data, res.status), res.status, detalhe?.codigo, detalhe);
   }
   return data;
 }
@@ -1428,4 +1431,22 @@ export function consultarCobrancaMaquininha(id: string): Promise<CobrancaStatus>
 
 export function cancelarCobrancaMaquininha(id: string): Promise<{ cancelado: boolean }> {
   return request(`/api/maquininha/cobranca/${id}`, { method: "DELETE" });
+}
+
+/** Cartão aprovado na Point que não virou venda (janela fechada, estoque recusado…). */
+export interface CobrancaSemVenda {
+  id: number;
+  valor: number;
+  forma: "debito" | "credito" | "pix" | "";
+  criado_em: string;
+  status: string;         // approved (trava o caixa) | conferida (operador liberou)
+  pagamento: PagamentoEletronico;
+}
+
+export function listarCobrancasSemVenda(): Promise<{ cobrancas: CobrancaSemVenda[] }> {
+  return request("/api/maquininha/cobrancas-sem-venda");
+}
+
+export function liberarCobrancaSemVenda(id: number): Promise<{ cobranca: CobrancaSemVenda }> {
+  return request(`/api/maquininha/cobrancas-sem-venda/${id}/liberar`, { method: "POST" });
 }

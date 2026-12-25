@@ -219,6 +219,11 @@ cobrança na maquininha; o rascunho não é comprovante de pagamento.
 - **Cartão pela maquininha (Mercado Pago Point)**: se habilitada e com internet,
   o sistema **dispara a cobrança na maquininha** e aguarda a aprovação. Sem
   internet, registre como **cartão manual** (passa no aparelho e confirma).
+  - Apareceu **CARTÃO APROVADO SEM VENDA**? Um cartão passou antes e a venda não
+    foi registrada (a janela fechou, por exemplo). Se for do cliente que está no
+    balcão, clique em **É desta venda: registrar sem cobrar**. Se for de outro,
+    clique em **É de outra venda: cobrar**. Na dúvida, confira no app do Mercado
+    Pago antes de passar o cartão. O que foi liberado fica listado em **Maquininha**.
 - **Fiado**: escolha o cliente; gera uma conta a receber.
 
 > O **comprovante** (recibo térmico) sai para **qualquer** forma de pagamento.

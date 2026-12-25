@@ -5,8 +5,11 @@ import {
   getConfigMaquininha,
   salvarConfigMaquininha,
   listarDispositivosMaquininha,
+  listarCobrancasSemVenda,
 } from "../lib/api";
-import type { ConfigMaquininha, DispositivoPoint } from "../lib/api";
+import type { ConfigMaquininha, CobrancaSemVenda, DispositivoPoint } from "../lib/api";
+import { moeda } from "../lib/numeros";
+import { rotuloForma } from "../lib/rotulos";
 
 export default function MaquininhaPage() {
   const [cfg, setCfg] = useState<ConfigMaquininha>({ provedor: "mercadopago", imprimir_comprovante: 1 });
@@ -14,6 +17,7 @@ export default function MaquininhaPage() {
   const [salvando, setSalvando] = useState(false);
   const [buscando, setBuscando] = useState(false);
   const [dispositivos, setDispositivos] = useState<DispositivoPoint[]>([]);
+  const [semVenda, setSemVenda] = useState<CobrancaSemVenda[]>([]);
   const [msg, setMsg] = useState<{ tipo: "ok" | "erro"; texto: string } | null>(null);
 
   const carregar = useCallback(async () => {
@@ -25,6 +29,10 @@ export default function MaquininhaPage() {
     } finally {
       setLoading(false);
     }
+    // Só informa: não pode atrapalhar a configuração da maquininha.
+    try {
+      setSemVenda((await listarCobrancasSemVenda()).cobrancas);
+    } catch { /* a lista fica vazia */ }
   }, []);
 
   useEffect(() => { void carregar(); }, [carregar]);
@@ -101,6 +109,26 @@ export default function MaquininhaPage() {
         <div className={`mb-4 px-4 py-2 rounded-lg text-sm flex items-center gap-2 ${msg.tipo === "ok" ? "bg-emerald-500/10 text-emerald-400" : "bg-red-500/10 text-red-400"}`}>
           {msg.tipo === "ok" ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />} {msg.texto}
         </div>
+      )}
+
+      {semVenda.length > 0 && (
+        <section className="mb-5 bg-slate-900 border border-amber-500/30 rounded-xl p-4">
+          <h2 className="text-amber-300 text-sm font-bold">Cartões aprovados sem venda</h2>
+          <p className="text-slate-500 text-xs mb-3">
+            O dinheiro entrou no Mercado Pago, mas a venda não foi registrada. Confira cada um no app do Mercado Pago.
+          </p>
+          <ul className="divide-y divide-slate-800 text-sm">
+            {semVenda.map((c) => (
+              <li key={c.id} className="py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                <span className="text-white font-bold">{moeda(c.valor)} <span className="text-slate-400 font-normal">{c.forma && rotuloForma(c.forma)}</span></span>
+                <span className="text-slate-400 text-xs">{new Date(c.criado_em).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</span>
+                <span className={`text-xs ${c.status === "conferida" ? "text-slate-500" : "text-amber-300"}`}>
+                  {c.status === "conferida" ? "Liberada pelo caixa" : "O PDV pergunta na próxima venda no cartão"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       <form onSubmit={salvar} className="space-y-5">

@@ -3,6 +3,10 @@
 Sistema de **Ponto de Venda (PDV)** para mercadinhos e pequenos comércios,
 distribuído como **executável único (.exe)** com controle central de licenças.
 
+**1.0.52 — cartão não trava mais o caixa.** Cartão aprovado que ficou sem venda agora se resolve
+na própria tela (usar nesta venda ou liberar), e a carência da licença passou para 60 dias.
+[Atualização e situação da instalação](docs/ATUALIZACAO_1.0.52.md).
+
 **1.0.51 instalada no James (12/12/2026):** nota em KG (ex.: FRICO) não trava mais a importação
 ao escolher "caixa fechada e unidade" — a tela troca a embalagem pré-preenchida de KG, e o erro
 do servidor agora nomeia o item e o campo. [Atualização e hashes](docs/ATUALIZACAO_1.0.51.md).
@@ -96,7 +100,7 @@ São **dois componentes**:
 
 **Licença offline-first:** o PDV valida a conta no painel quando há internet e
 guarda o resultado; sem conexão, continua vendendo por um período de carência
-(padrão 30 dias). Se você bloquear a conta no painel, na próxima revalidação
+(padrão 60 dias). Se você bloquear a conta no painel, na próxima revalidação
 online o PDV trava. Sem `VENDAFACIL_PAINEL_URL` configurado, o PDV roda em
 **modo local** (sem controle central).
 

@@ -81,6 +81,27 @@ def test_l02_painel_fora_vende_na_carencia(client, auth, monkeypatch):
     assert venda.status_code == 201, venda.text
 
 
+def test_l05_painel_fora_do_ar_31_dias_nao_para_a_loja(client, auth, monkeypatch):
+    """25/12/2026: painel fora desde 02/12 travaria a venda em 01/01 com 30 dias."""
+    monkeypatch.setattr(conta, 'PAINEL_URL', 'http://painel.exemplo')
+    cache = {'ativo': True, 'licenca_expira_em': None, 'nome_loja': 'Loja', 'token': 't', 'login': 'teste'}
+    monkeypatch.setattr(conta, '_load', lambda: dict(cache))
+
+    cache['validado_em'] = _iso(31 * 24 + 1)
+    assert _vender(client, auth).status_code == 201
+    cache['validado_em'] = _iso(61 * 24 + 1)  # a carência continua tendo fim
+    recusa = _vender(client, auth)
+    assert recusa.status_code == 403
+    assert 'Sem validação' in recusa.json()['detail']
+
+    # A folga é só para falta de contato: bloqueio e vencimento seguem travando na hora.
+    cache['validado_em'] = _iso(1)
+    cache['ativo'] = False
+    assert _vender(client, auth).status_code == 403
+    cache.update(ativo=True, licenca_expira_em=_iso(1))
+    assert _vender(client, auth).status_code == 403
+
+
 def test_l04_painel_fora_nao_atrasa_checkout(client, auth, monkeypatch):
     import time
     import urllib.error

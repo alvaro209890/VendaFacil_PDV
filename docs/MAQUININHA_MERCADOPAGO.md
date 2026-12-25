@@ -114,6 +114,19 @@ Considere pago somente quando o backend devolver:
 }
 ```
 
+## Cartao aprovado sem venda (1.0.52)
+
+A cobranca aprovada fica em `cobrancas_maquininha` ate a venda ser registrada. Se a
+janela fecha no meio, ela sobra como `approved` sem `venda_id` e o proximo
+`POST /api/maquininha/cobranca` responde `409` com `codigo: cobranca_sem_venda` e a
+cobranca no detalhe. A tela resolve na hora: usa o pagamento nesta venda (mesmo
+valor) ou libera e cobra.
+
+- `GET /api/maquininha/cobrancas-sem-venda`: as que travam (`approved`) e as que o
+  caixa liberou (`conferida`).
+- `POST /api/maquininha/cobrancas-sem-venda/{id}/liberar`: so troca o status. Nao
+  estorna no Mercado Pago, nao apaga e nao cria venda.
+
 ## Diagnostico rapido
 
 Se a tela ficar presa em **Enviando para a maquininha...**:
