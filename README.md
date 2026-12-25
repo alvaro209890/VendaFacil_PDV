@@ -3,6 +3,10 @@
 Sistema de **Ponto de Venda (PDV)** para mercadinhos e pequenos comércios,
 distribuído como **executável único (.exe)** com controle central de licenças.
 
+**1.0.53 — venda dividida não se perde mais.** Com uma parte já paga, a outra pode trocar de forma
+(débito para PIX, por exemplo), e a venda paga sobrevive a recarregar a tela, fechar a janela ou
+cair a internet. [Atualização e situação da instalação](docs/ATUALIZACAO_1.0.53.md).
+
 **1.0.52 — cartão não trava mais o caixa.** Cartão aprovado que ficou sem venda agora se resolve
 na própria tela (usar nesta venda ou liberar), e a carência da licença passou para 60 dias.
 [Atualização e situação da instalação](docs/ATUALIZACAO_1.0.52.md).

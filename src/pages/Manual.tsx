@@ -125,6 +125,7 @@ const sections: HelpSection[] = [
       "Para PIX, confira a chave configurada e só finalize após confirmar pagamento.",
       "Para cartão, use a opção de maquininha quando estiver configurada; se a maquininha for manual, registre a forma correta para o caixa bater.",
       "Apareceu Cartão aprovado sem venda? Um cartão passou antes e a venda não foi registrada. Se for deste cliente, clique em É desta venda: registrar sem cobrar. Se for de outro, clique em É de outra venda: cobrar. Na dúvida, confira no app do Mercado Pago antes de passar o cartão.",
+      "Dois clientes dividindo a compra? Clique em Dividir e cobre uma parte de cada vez. A parte paga fica marcada como Pago. Se o outro cliente quiser trocar a forma, cancele a cobrança dele, escolha a nova forma na parcela que falta e toque em RETOMAR VENDA.",
       "Venda fiado deve ser vinculada a cliente, para aparecer em Contas a Receber.",
       "Marque emitir NFC-e apenas quando os dados fiscais estiverem prontos e o ambiente correto estiver selecionado.",
     ],

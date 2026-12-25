@@ -18,7 +18,7 @@ import {
   ApiError, listarProdutos, checkout, gerarPixQrCode, listarClientes,
   getConfigMaquininha, criarCobrancaMaquininha, consultarCobrancaMaquininha,
   cancelarCobrancaMaquininha, liberarCobrancaSemVenda, getConfigFiscal, getAtivacaoStatus,
-  criarCobrancaPixMp, consultarCobrancaPixMp, confirmarVendaPixMp, getPixMpStatus,
+  criarCobrancaPixMp, consultarCobrancaPixMp, confirmarVendaPixMp, getPixMpStatus, listarCobrancasSemVenda,
 } from "../lib/api";
 import type {
   Produto, PixQrCodeResponse, Cliente, PagamentoEletronico, PixMpCobranca, ParcelaVenda, CobrancaSemVenda,
@@ -31,6 +31,8 @@ import { itemCarrinho, linhaCarrinho, limiteCarrinho, unidadeCarrinho, lerCarrin
 import JanelaProdutoModal from "../components/JanelaProduto";
 import type { JanelaProduto } from "../components/JanelaProduto";
 import type { CartItem } from "../lib/carrinho";
+import { lerVendaAberta, salvarVendaAberta } from "../lib/vendaAberta";
+import type { CobrancaEmVoo, FotoVendaPix, PlanoDividido } from "../lib/vendaAberta";
 import { lerNumeroPtBr as decimalDigitado, moeda, decimal2 } from "../lib/numeros";
 import { rotuloForma } from "../lib/rotulos";
 
@@ -47,14 +49,9 @@ type QuantidadeBipe =
   | { fase: "aguardar"; quantidade: number };
 
 type FormaDividida = ParcelaVenda["forma"];
-type LinhaPagamento = { forma: FormaDividida; valor: string };
-type PlanoDividido = {
-  parcelas: ParcelaVenda[];
-  meios: ("point" | "pix_mp" | "pix_manual" | null)[];
-  proxima: number;
-  referencia: string;
-  tentativa: number;
-};
+// `paga`: o dinheiro desta parcela já entrou; ela não muda mais nem é cobrada de novo.
+type LinhaPagamento = { forma: FormaDividida; valor: string; paga?: ParcelaVenda };
+const valorDigitavel = (v: number) => v.toFixed(2).replace(".", ",");
 
 // Estados da cobrança Point → texto amigável exibido no modal.
 const ESTADO_MAQ: Record<string, string> = {
@@ -126,26 +123,36 @@ export default function PDV() {
   const shiftSozinho = useRef<string | null>(null);
   const chaveCarrinho = `vf_carrinho_v1:${useAuthStore((s) => s.user?.id)}`;
   const [carrinho, setCarrinho] = useState<CartItem[]>(() => lerCarrinho(chaveCarrinho));
-  const [descontoTexto, setDescontoTexto] = useState("");
+  // Venda que ficou com pagamento recebido e sem registro (tela recarregada, PC caiu,
+  // operador foi a Produtos): volta como estava, sem cobrar de novo.
+  const chaveAberta = chaveCarrinho.replace("vf_carrinho_v1", "vf_venda_aberta_v1");
+  const [aberta] = useState(() => carrinho.length ? lerVendaAberta(chaveAberta) : null);
+  const [recuperando, setRecuperando] = useState(!!aberta?.emVoo);
+  const [descontoTexto, setDescontoTexto] = useState(aberta?.desconto ?? "");
   const [quantidadesTexto, setQuantidadesTexto] = useState<Record<string, string>>({});
   const desconto = decimalDigitado(descontoTexto, 2) ?? 0;
   function setDesconto(valor: number) { setDescontoTexto(valor ? String(valor) : ""); }
-  const [pagamento, setPagamento] = useState("dinheiro");
-  const [divisao, setDivisao] = useState<LinhaPagamento[] | null>(null);
-  const planoDivididoRef = useRef<PlanoDividido | null>(null);
+  const [pagamento, setPagamento] = useState(
+    aberta?.cartao?.forma ?? (aberta?.emVoo?.tipo === "pix" ? "pix" : aberta?.emVoo?.forma) ?? "dinheiro");
+  const [divisao, setDivisao] = useState<LinhaPagamento[] | null>(() => aberta?.plano?.parcelas.map((p, i) => ({
+    forma: p.forma, valor: valorDigitavel(p.valor), paga: aberta.plano?.quitadas[i] ? p : undefined,
+  })) ?? null);
+  const planoDivididoRef = useRef<PlanoDividido | null>(aberta?.plano ?? null);
+  // Cobrança enviada e ainda sem resposta. Enquanto existir, só se retoma a mesma.
+  const emVooRef = useRef<CobrancaEmVoo | null>(aberta?.emVoo ?? null);
   const checkoutEmCursoRef = useRef(false);
-  const [valorRecebido, setValorRecebido] = useState("");
+  const [valorRecebido, setValorRecebido] = useState(aberta?.recebido ?? "");
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState<{ tipo: "ok" | "erro"; texto: string; recibo?: ReciboData } | null>(null);
   const [licencaBloqueada, setLicencaBloqueada] = useState(false);
   const [clientes, setClientes] = useState<Cliente[]>([]);
-  const [clienteFiado, setClienteFiado] = useState<number | "">("");
-  const [emitirNota, setEmitirNota] = useState(false);
+  const [clienteFiado, setClienteFiado] = useState<number | "">(aberta?.clienteFiado ?? "");
+  const [emitirNota, setEmitirNota] = useState(aberta?.emitirNota ?? false);
   // Com o fiscal habilitado em produção, toda venda sai com NFC-e por padrão;
   // o operador ainda pode desmarcar numa venda específica.
   const notaPadraoRef = useRef(false);
   const painelDinheiroRef = useRef<HTMLDivElement>(null);
-  const [cpfConsumidor, setCpfConsumidor] = useState("");
+  const [cpfConsumidor, setCpfConsumidor] = useState(aberta?.cpf ?? "");
 
   // PIX QR Code state
   const [pixModal, setPixModal] = useState<PixQrCodeResponse | null>(null);
@@ -174,17 +181,7 @@ export default function PDV() {
   const pixDivididoRef = useRef<((id: string) => void) | null>(null);
   // Fotografia do carrinho no momento em que o QR foi gerado: é com ela que a venda
   // fecha quando o pagamento chega, mesmo que o operador mexa na tela.
-  const pixMpSnapshotRef = useRef<{
-    itens: { produto_id: number; quantidade: number; modo_venda?: "embalagem" | "unidade" }[];
-    desconto: number;
-    total: number;
-    subtotal: number;
-    recebido: number;
-    troco: number;
-    clienteFiado: number | "";
-    emitirNota: boolean;
-    cpf: string;
-  } | null>(null);
+  const pixMpSnapshotRef = useRef<FotoVendaPix | null>(null);
   const [maqModal, setMaqModal] = useState<{
     fase: "criando" | "reconectando" | "aguardando" | "cancelando" | "erro";
     estado?: string;
@@ -199,10 +196,14 @@ export default function PDV() {
   const maqPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const maqTentativaRef = useRef<TentativaPoint | null>(null);
   // Vínculo do pagamento eletrônico da última cobrança aprovada (p/ a NFC-e).
-  const maqPagamentoRef = useRef<PagamentoEletronico | null>(null);
-  const maqCheckoutRef = useRef<string | null>(null);
-  const carrinhoBloqueado = loading || pixLoading || !!maqModal || !!pixModal ||
-    !!maqPagamentoRef.current || !!pixMp || !!planoDivididoRef.current;
+  const maqPagamentoRef = useRef<PagamentoEletronico | null>(aberta?.cartao?.pagamento ?? null);
+  const maqCheckoutRef = useRef<string | null>(aberta?.cartao?.referencia ?? null);
+  // Trava total: há cobrança em curso, cartão aprovado ou registro sem resposta.
+  const pagamentoBloqueado = recuperando || loading || pixLoading || !!maqModal || !!pixModal ||
+    !!maqPagamentoRef.current || !!pixMp || !!emVooRef.current || !!planoDivididoRef.current?.incerto;
+  // Com parte da venda paga, os itens ficam fixos, mas o que falta pode trocar de forma.
+  const parcelasPagas = divisao?.flatMap(p => p.paga ? [p.paga] : []) ?? [];
+  const carrinhoBloqueado = pagamentoBloqueado || parcelasPagas.length > 0;
 
   // PIX automático disponível? (token do Mercado Pago + chave PIX da loja)
   const [pixMpPronto, setPixMpPronto] = useState(false);
@@ -249,7 +250,8 @@ export default function PDV() {
       const padrao = !!config.habilitado && config.ambiente === "producao";
       if (padrao !== notaPadraoRef.current) {
         notaPadraoRef.current = padrao;
-        setEmitirNota(padrao);
+        // Venda recuperada mantém a escolha de nota feita antes.
+        if (!aberta) setEmitirNota(padrao);
       }
       const partes = [config.logradouro, config.numero, config.bairro, config.municipio, config.uf]
         .filter(Boolean).join(", ");
@@ -260,10 +262,11 @@ export default function PDV() {
         endereco: partes || undefined,
       });
     } catch { /* mantém o padrão */ }
-  }, []);
+  }, [aberta]);
 
+  const [carregado, setCarregado] = useState(false);
   useEffect(() => {
-    void carregar();
+    void carregar().finally(() => setCarregado(true));
   }, [carregar]);
 
   useEffect(() => {
@@ -273,12 +276,24 @@ export default function PDV() {
   }, [carrinho, chaveCarrinho]);
 
   function cancelarVenda() {
-    if (loading || maqModal || pixModal) return;
-    if (maqPagamentoRef.current || planoDivididoRef.current || pixMp) {
-      setMsg({ tipo: "erro", texto: "Há pagamento aprovado. Conclua a venda antes de cancelar o carrinho." });
-      return;
-    }
-    if (!window.confirm("Cancelar esta venda e limpar o carrinho?")) return;
+    if (recuperando || loading || pixLoading || maqModal || pixModal || pixMp) return;
+    const recebidos = [
+      ...parcelasPagas,
+      ...(maqPagamentoRef.current ? [{ forma: pagamento, valor: total, pagamento: maqPagamentoRef.current }] : []),
+    ];
+    const avisos = [
+      recebidos.length ? `Esta venda já recebeu ${recebidos.map(p => `${moeda(p.valor)} no ${rotuloForma(p.forma)}`).join(" e ")}. Se cancelar, devolva esse valor ao cliente.` : "",
+      emVooRef.current ? `A cobrança de ${moeda(emVooRef.current.valor)} ainda não teve resposta. Confira no Mercado Pago se ela foi paga.` : "",
+      planoDivididoRef.current?.incerto ? "Confira em Vendas se ela já foi registrada." : "",
+    ].filter(Boolean);
+    if (!window.confirm([...avisos, "Cancelar esta venda e limpar o carrinho?"].join("\n\n"))) return;
+    // Sem isto, o próximo cartão pararia para perguntar deste, que já foi resolvido aqui.
+    void liberarPagos(recebidos.flatMap(p => p.pagamento?.payment_id ? [p.pagamento.payment_id] : []));
+    planoDivididoRef.current = null;
+    maqPagamentoRef.current = null;
+    maqCheckoutRef.current = null;
+    pixMpSnapshotRef.current = null;
+    guardarAberta(null);
     if (quantidadeBipe) {
       setQuantidadeBipe(null);
       setBusca("");
@@ -293,6 +308,16 @@ export default function PDV() {
     setCpfConsumidor("");
     setMsg(null);
     buscaRef.current?.focus();
+  }
+
+  async function liberarPagos(ids: string[]) {
+    if (!ids.length) return;
+    try {
+      const { cobrancas } = await listarCobrancasSemVenda();
+      for (const c of cobrancas) {
+        if (c.status === "approved" && c.pagamento.payment_id && ids.includes(c.pagamento.payment_id)) await liberarCobrancaSemVenda(c.id);
+      }
+    } catch { /* o PDV ainda pergunta no próximo cartão */ }
   }
 
   // Grade: os cards são criados UMA vez por lista de produtos e reaproveitados na
@@ -527,7 +552,7 @@ export default function PDV() {
       if (e.key === "Escape" && !loading) {
         if (pixModal) {
           e.preventDefault();
-          cancelarPix();
+          setPixModal(null);
         } else if (maqModal && maqModal.fase !== "criando" && !maqPagamentoRef.current) {
           e.preventDefault();
           void cancelarCobrancaMaq();
@@ -664,6 +689,21 @@ export default function PDV() {
   const faltaDinheiro = Math.max(0, centavos(parteDinheiro) - centavos(recebidoDinheiro)) / 100;
   const dinheiroOk = !usaDinheiro || (parteDinheiro > 0 && faltaDinheiro === 0);
 
+  /** Grava no disco o que já foi pago ou cobrado nesta venda; sem nada disso, apaga. */
+  function guardarAberta(emVoo: CobrancaEmVoo | null, formaCartao = pagamento) {
+    emVooRef.current = emVoo;
+    const plano = planoDivididoRef.current;
+    const pago = maqPagamentoRef.current;
+    const temAlgo = emVoo || pago || plano?.incerto || plano?.quitadas.some(Boolean);
+    const gravou = salvarVendaAberta(chaveAberta, temAlgo ? {
+      versao: 1, desconto: descontoTexto, recebido: valorRecebido, clienteFiado, emitirNota, cpf: cpfConsumidor,
+      plano: plano ?? undefined,
+      cartao: pago ? { forma: formaCartao, valor: total, referencia: maqCheckoutRef.current ?? "", pagamento: pago } : undefined,
+      emVoo: emVoo ?? undefined,
+    } : null);
+    if (!gravou) setMsg({ tipo: "erro", texto: "Não foi possível guardar o pagamento no computador. Não feche esta tela antes de finalizar a venda." });
+  }
+
   async function gerarPix(valor = total) {
     if (carrinho.length === 0 || valor <= 0) return;
     setPixLoading(true);
@@ -754,6 +794,8 @@ export default function PDV() {
         recibo,
       });
       pixMpSnapshotRef.current = null;
+      emVooRef.current = null;
+      salvarVendaAberta(chaveAberta, null);
       setPixMp(null);
       setPixModal(null);
       setCarrinho([]); setQuantidadesTexto({});
@@ -776,7 +818,7 @@ export default function PDV() {
       setLoading(false);
       pixMpFechandoRef.current = false;
     }
-  }, [lojaInfo, imprimirAuto, largura]);
+  }, [lojaInfo, imprimirAuto, largura, carregar, chaveAberta]);
 
   async function iniciarPixMp(valor = total, referencia?: string, concluirParcela?: (id: string) => void) {
     if (carrinho.length === 0 || valor <= 0) return;
@@ -797,6 +839,7 @@ export default function PDV() {
         emitirNota,
         cpf: cpfConsumidor,
       };
+      guardarAberta({ tipo: "pix", id: cobranca.id, valor, foto: concluirParcela ? undefined : pixMpSnapshotRef.current });
       setPixMp({ fase: "aguardando", cobranca });
     } catch (err: unknown) {
       setMsg({ tipo: "erro", texto: (err as Error).message });
@@ -804,6 +847,10 @@ export default function PDV() {
       setPixLoading(false);
     }
   }
+
+  // Sempre a versão do render atual, para quem roda dentro de timer ou efeito.
+  const guardarAbertaRef = useRef(guardarAberta);
+  useLayoutEffect(() => { guardarAbertaRef.current = guardarAberta; });
 
   // Polling do PIX: a cada 4 s pergunta ao backend (que pergunta ao MP). Quando o
   // pagamento é aprovado, fecha a venda sozinho — o caixa não toca em nada.
@@ -832,10 +879,12 @@ export default function PDV() {
           if (pixDivididoRef.current && planoDivididoRef.current) {
             pixDivididoRef.current = null;
             planoDivididoRef.current.tentativa++;
+            guardarAbertaRef.current(null);
             setPixMp(null);
-            setMsg({ tipo: "erro", texto: `PIX ${atual.status}. Retome a venda para cobrar essa parcela.` });
+            setMsg({ tipo: "erro", texto: "O PIX não foi pago. Cobre essa parcela de novo ou troque a forma dela." });
             return;
           }
+          guardarAbertaRef.current(null);
           setPixMp({ fase: "erro", cobranca: atual, erro: `PIX ${atual.status} ${atual.status_detail || ""}`.trim() });
           return;
         }
@@ -853,16 +902,42 @@ export default function PDV() {
 
   function cancelarPixMp() {
     pararPollPixMp();
-    setPixMp(null);
-    pixMpSnapshotRef.current = null;
     setMsg(null);
+    // PIX pago cuja venda não fechou: sai da frente para corrigir o motivo, sem perder o vínculo.
+    if (!pixMp?.cobranca.aprovado) {
+      pixMpSnapshotRef.current = null;
+      pixDivididoRef.current = null;
+      guardarAberta(null);
+    }
+    setPixMp(null);
   }
 
-  function cancelarPix() {
-    setPixModal(null);
+  /** Volta a acompanhar a mesma cobrança, sem criar outra. */
+  async function retomarCobranca(c: CobrancaEmVoo) {
     const plano = planoDivididoRef.current;
-    if (plano && !plano.meios.slice(0, plano.proxima).some(Boolean)) planoDivididoRef.current = null;
+    if (c.tipo === "point") {
+      await iniciarCobrancaMaquininha(c.forma, c.valor, plano ?? undefined, c.referencia, c.id);
+      return;
+    }
+    pixMpFechandoRef.current = false;
+    pixMpSnapshotRef.current = c.foto ?? null;
+    pixDivididoRef.current = plano ? id => concluirParcela(plano, { pix_mp_id: id }) : null;
+    setPixMp({ fase: "aguardando", cobranca: {
+      id: c.id, valor: c.valor, status: "", aprovado: false, encerrado: false, payload: "", qr_base64: "",
+    } });
   }
+
+  // Tela reaberta com cobrança em andamento: consulta a mesma, sem o operador fazer nada.
+  // Sem o identificador, o reenvio pode acender a maquininha: aí espera o RETOMAR.
+  const recuperouRef = useRef(false);
+  const retomarRef = useRef(retomarCobranca);
+  useLayoutEffect(() => { retomarRef.current = retomarCobranca; });
+  useEffect(() => {
+    if (!carregado || recuperouRef.current) return;
+    recuperouRef.current = true;
+    setRecuperando(false);
+    if (emVooRef.current?.id) void retomarRef.current(emVooRef.current);
+  }, [carregado]);
 
   useEffect(() => {
     function avisarPagamentoEmCurso(event: BeforeUnloadEvent) {
@@ -887,13 +962,13 @@ export default function PDV() {
     );
 
   async function avancarPagamentoDividido(plano: PlanoDividido) {
-    while (plano.proxima < plano.parcelas.length && !plano.meios[plano.proxima]) plano.proxima++;
-    const indice = plano.proxima;
-    const parte = plano.parcelas[indice];
-    if (!parte) {
+    const indice = plano.parcelas.findIndex((_, i) => !!plano.meios[i] && !plano.quitadas[i]);
+    if (indice < 0) {
       await confirmarVenda();
       return;
     }
+    plano.atual = indice;
+    const parte = plano.parcelas[indice];
     const referencia = `${plano.referencia}-${indice}-${plano.tentativa}`;
     if (plano.meios[indice] === "point") {
       await iniciarCobrancaMaquininha(parte.forma, parte.valor, plano, referencia);
@@ -905,18 +980,46 @@ export default function PDV() {
   }
 
   function concluirParcela(plano: PlanoDividido, dados: Partial<ParcelaVenda> = {}) {
-    Object.assign(plano.parcelas[plano.proxima], dados);
-    plano.proxima++;
+    const indice = plano.atual;
+    const paga = Object.assign(plano.parcelas[indice], dados);
+    plano.quitadas[indice] = true;
+    setDivisao(linhas => linhas && linhas.map((l, i) => i === indice ? { ...l, paga } : l));
+    guardarAberta(null);
     void avancarPagamentoDividido(plano);
   }
 
+  /** Plano da divisão que está na tela. As parcelas pagas entram como estão; se o que
+   * falta mudou (forma, valor ou quantidade de parcelas), a próxima cobrança é nova. */
+  function montarPlano(linhas: LinhaPagamento[], novas: ParcelaVenda[]): PlanoDividido {
+    const anterior = planoDivididoRef.current;
+    if (anterior && anterior.parcelas.length === novas.length && novas.every((p, i) =>
+      p.forma === anterior.parcelas[i].forma && centavos(p.valor) === centavos(anterior.parcelas[i].valor)
+      && !!linhas[i].paga === anterior.quitadas[i])) return anterior;
+    return {
+      parcelas: novas.map((p, i) => linhas[i].paga ?? p),
+      meios: novas.map(({ forma }) => {
+        if (forma === "pix" && pixMpPronto && navigator.onLine) return "pix_mp";
+        if (podeCobrarMaquininha(forma)) return "point";
+        return forma === "pix" ? "pix_manual" : null;
+      }),
+      quitadas: linhas.map(l => !!l.paga),
+      atual: 0,
+      referencia: anterior?.referencia ?? crypto.randomUUID(),
+      tentativa: anterior ? anterior.tentativa + 1 : 0,
+    };
+  }
+
   async function finalizarVenda() {
-    if (checkoutEmCursoRef.current || maqTentativaRef.current || loading || pixLoading || maqModal || pixModal || pixMp) return;
+    if (recuperando || checkoutEmCursoRef.current || maqTentativaRef.current || loading || pixLoading || maqModal || pixModal || pixMp) return;
     if (licencaBloqueada) {
       setMsg({ tipo: "erro", texto: "Licença suspensa. Dá para fechar o caixa e exportar, mas não vender." });
       return;
     }
     if (carrinho.length === 0) return;
+    if (emVooRef.current) {
+      await retomarCobranca(emVooRef.current);
+      return;
+    }
     if (descontoTexto.trim() && decimalDigitado(descontoTexto, 2) === null) {
       setMsg({ tipo: "erro", texto: "Corrija o desconto: valor não negativo com até 2 casas decimais." });
       return;
@@ -941,22 +1044,13 @@ export default function PDV() {
       setQuantidadeBipe(null);
       setBusca("");
     }
-    if (parcelas) {
-      const plano = planoDivididoRef.current ?? {
-        parcelas,
-        meios: parcelas.map(({ forma }) => {
-          if (forma === "pix" && pixMpPronto && navigator.onLine) return "pix_mp";
-          if (podeCobrarMaquininha(forma)) return "point";
-          return forma === "pix" ? "pix_manual" : null;
-        }),
-        proxima: 0,
-        referencia: crypto.randomUUID(),
-        tentativa: 0,
-      } satisfies PlanoDividido;
+    if (divisao && parcelas) {
+      const plano = montarPlano(divisao, parcelas);
       planoDivididoRef.current = plano;
       await avancarPagamentoDividido(plano);
       return;
     }
+    planoDivididoRef.current = null;
     if (maqPagamentoRef.current) {
       await confirmarVenda();
       return;
@@ -979,13 +1073,14 @@ export default function PDV() {
   }
 
   async function iniciarCobrancaMaquininha(forma = pagamento, valor = total,
-    plano?: PlanoDividido, referencia: string = crypto.randomUUID()) {
+    plano?: PlanoDividido, referencia: string = crypto.randomUUID(), idConhecido?: string) {
     if (maqTentativaRef.current) return;
     const tentativa: TentativaPoint = { cancelar: false, cancelamentoEnviado: false };
     maqTentativaRef.current = tentativa;
     const cartao = forma === "debito" || forma === "credito";
     const inicio = Date.now();
     let falhasEnvio = 0;
+    let falhasConsulta = 0;
     let envioIncerto = false;
     const anteriores = plano?.parcelas.flatMap(p => p.pagamento?.payment_id ? [p.pagamento.payment_id] : []);
 
@@ -1000,12 +1095,23 @@ export default function PDV() {
       maqTentativaRef.current = null;
       setMaqModal(erro ? { fase: "erro", forma, valor, erro, permiteManual, semVenda } : null);
     };
+    /** Encerrou sem pagar: a parcela volta a poder ser trocada. */
+    const encerrarSemPagar = (...args: Parameters<typeof encerrar>) => {
+      guardarAberta(null);
+      encerrar(...args);
+    };
+    /** Cancelou e o Mercado Pago não responde: solta a tela, mas não esquece a cobrança. */
+    const soltarSemResposta = () => {
+      encerrar();
+      setMsg({ tipo: "erro", texto: "O Mercado Pago não respondeu ao cancelamento. Confira na maquininha se o cartão passou. Quando a internet voltar, toque em RETOMAR VENDA." });
+    };
 
     async function consultar(intentId: string, enviadoEm: number) {
       let atraso = CHECAR_POINT_MS;
       try {
         const st = await consultarCobrancaMaquininha(intentId);
         if (!ativa()) return;
+        falhasConsulta = 0;
         if (st.pago && st.payment_status === "approved" && st.payment_id) {
           const dados = { ...st.pagamento_fiscal, payment_id: String(st.payment_id) };
           encerrar();
@@ -1014,14 +1120,15 @@ export default function PDV() {
           } else {
             maqCheckoutRef.current = referencia;
             maqPagamentoRef.current = dados;
+            guardarAberta(null);
             await confirmarVenda(`MP Point: ${dados.payment_id}`);
           }
           return;
         }
         if (["CANCELED", "ERROR", "ABANDONED"].includes(st.state)) {
           if (plano) plano.tentativa++;
-          if (tentativa.cancelar) encerrar();
-          else encerrar(st.state === "CANCELED" ? "A cobrança foi encerrada na Point." : "O pagamento não foi aprovado na Point.");
+          if (tentativa.cancelar) encerrarSemPagar();
+          else encerrarSemPagar(st.state === "CANCELED" ? "A cobrança foi encerrada na Point." : "O pagamento não foi aprovado na Point.");
           return;
         }
         const aviso = st.pago
@@ -1036,6 +1143,10 @@ export default function PDV() {
         }
       } catch {
         if (!ativa()) return;
+        if (++falhasConsulta >= 2 && tentativa.cancelar) {
+          soltarSemResposta();
+          return;
+        }
         atraso = RECONECTAR_POINT_MS;
         setMaqModal({
           fase: tentativa.cancelar ? "cancelando" : "reconectando", forma, valor,
@@ -1048,7 +1159,7 @@ export default function PDV() {
     async function enviar() {
       if (tentativa.cancelar && !envioIncerto) {
         if (plano) plano.tentativa++;
-        encerrar();
+        encerrarSemPagar();
         return;
       }
       try {
@@ -1056,6 +1167,7 @@ export default function PDV() {
         if (!ativa()) return;
         if (!r.payment_intent_id) throw new Error("O Mercado Pago ainda não retornou o identificador da cobrança.");
         setMaqModal({ fase: tentativa.cancelar ? "cancelando" : "aguardando", forma, valor, estado: r.state });
+        guardarAberta({ tipo: "point", id: r.payment_intent_id, forma, valor, referencia });
         const enviadoEm = Date.now();
         agendar(() => consultar(r.payment_intent_id, enviadoEm), CHECAR_POINT_MS);
       } catch (err) {
@@ -1069,7 +1181,11 @@ export default function PDV() {
         if (!envioIncerto && (!transitorio || atraso === undefined || tentativa.cancelar)) {
           const semVenda = err instanceof ApiError && err.codigo === "cobranca_sem_venda"
             ? err.detalhe?.cobranca as CobrancaSemVenda | undefined : undefined;
-          encerrar(tentativa.cancelar ? undefined : mensagem, cartao && !plano && status !== 409, semVenda);
+          encerrarSemPagar(tentativa.cancelar ? undefined : mensagem, cartao && !plano && status !== 409, semVenda);
+          return;
+        }
+        if (tentativa.cancelar && falhasEnvio >= 3) {
+          soltarSemResposta();
           return;
         }
         const podeReenviar = Date.now() - inicio < LIMITE_REENVIO_POINT_MS;
@@ -1084,6 +1200,12 @@ export default function PDV() {
     }
 
     setMsg(null);
+    guardarAberta({ tipo: "point", id: idConhecido, forma, valor, referencia });
+    if (idConhecido) {
+      setMaqModal({ fase: "reconectando", forma, valor, erro: "Conferindo a cobrança que ficou aberta. Não passe o cartão de novo." });
+      await consultar(idConhecido, Date.now());
+      return;
+    }
     setMaqModal({ fase: "criando", forma, valor });
     await enviar();
   }
@@ -1126,6 +1248,7 @@ export default function PDV() {
     }
     maqCheckoutRef.current = crypto.randomUUID();
     maqPagamentoRef.current = c.pagamento;
+    guardarAberta(null, c.forma);
     setPagamento(c.forma);
     await confirmarVenda(`MP Point: ${c.pagamento.payment_id}`, c.forma);
   }
@@ -1227,6 +1350,7 @@ export default function PDV() {
       maqPagamentoRef.current = null;
       maqCheckoutRef.current = null;
       planoDivididoRef.current = null;
+      guardarAberta(null);
       setDivisao(null);
       setCarrinho([]); setQuantidadesTexto({});
       setDesconto(0);
@@ -1239,7 +1363,14 @@ export default function PDV() {
       carregar();
       buscaRef.current?.focus();
     } catch (err: unknown) {
-      const sufixo = plano || maqPagamentoRef.current ? " Retome para registrar a mesma venda." : "";
+      // Sem resposta do servidor a venda pode ter sido gravada: só repetir a mesma.
+      // Recusa (estoque, cliente...) não grava nada e a venda pode ser corrigida.
+      if (plano) {
+        plano.incerto = !(err instanceof ApiError) || err.status >= 500;
+        guardarAberta(null);
+      }
+      const sufixo = plano?.incerto || plano?.quitadas.some(Boolean) || maqPagamentoRef.current
+        ? " Retome para registrar a mesma venda." : "";
       setMsg({ tipo: "erro", texto: (err as Error).message + sufixo });
     } finally {
       checkoutEmCursoRef.current = false;
@@ -1250,8 +1381,14 @@ export default function PDV() {
   const itensCarrinho = carrinho.length;
   const carrinhoVazio = itensCarrinho === 0;
   const reciboDaVenda = msg?.recibo;
-  const finalizarDesabilitado = loading || pixLoading || !!maqModal || !!pixModal || !!pixMp ||
-    carrinhoVazio || !divisaoOk || !dinheiroOk;
+  const finalizarDesabilitado = recuperando || loading || pixLoading || !!maqModal || !!pixModal || !!pixMp ||
+    carrinhoVazio || (!emVooRef.current && (!divisaoOk || !dinheiroOk));
+  const pago = parcelasPagas.reduce((s, p) => s + centavos(p.valor), 0) / 100;
+  const avisoPagamento = recuperando || pixMp || maqModal ? ""
+    : emVooRef.current ? `Há uma cobrança de ${moeda(emVooRef.current.valor)} sem resposta. Toque em RETOMAR VENDA para conferir a mesma, sem cobrar de novo.`
+    : maqPagamentoRef.current ? "O cartão desta venda já foi aprovado. Finalize para registrar, sem cobrar de novo."
+    : pago > 0 && totalCentavos > centavos(pago) ? `Já pago: ${moeda(pago)}. Falta receber ${moeda(total - pago)}: escolha a forma dessa parte e retome.`
+    : pago > 0 ? `Já pago: ${moeda(pago)}. Retome para registrar a venda.` : "";
 
   function alternarDivisao() {
     if (divisao) {
@@ -1382,7 +1519,7 @@ export default function PDV() {
               <span className="px-3 py-1 rounded-full bg-brand-600 text-white text-[10px] font-black uppercase shadow-lg shadow-brand-600/20">
                 {itensCarrinho} {itensCarrinho === 1 ? "Item" : "Itens"}
               </span>
-              <button type="button" onClick={cancelarVenda} disabled={loading || !!maqModal || !!pixModal}
+              <button type="button" onClick={cancelarVenda} disabled={recuperando || loading || pixLoading || !!maqModal || !!pixModal || !!pixMp}
                 title="Cancelar venda" aria-label="Cancelar venda"
                 className="p-2 rounded-lg text-red-400 hover:bg-red-500/10 disabled:opacity-40">
                 <Trash2 size={18} />
@@ -1529,11 +1666,14 @@ export default function PDV() {
                   {divisao ? "Pagamento único" : "Dividir"}
                 </button>
               </div>
+              {avisoPagamento && (
+                <p role="status" className="mb-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2 text-xs font-bold text-emerald-300">{avisoPagamento}</p>
+              )}
               {divisao ? (
                 <div className="space-y-2">
                   {divisao.map((parte, i) => (
                     <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2">
-                      <select aria-label={`Forma da parcela ${i + 1}`} disabled={carrinhoBloqueado} value={parte.forma}
+                      <select aria-label={`Forma da parcela ${i + 1}`} disabled={pagamentoBloqueado || !!parte.paga} value={parte.forma}
                         onChange={e => setDivisao(divisao.map((p, j) => i === j ? { ...p, forma: e.target.value as FormaDividida } : p))}
                         className="min-w-0 rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-sm text-white">
                         {PAGAMENTOS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
@@ -1541,17 +1681,18 @@ export default function PDV() {
                       <div className="relative min-w-0">
                         <span className="absolute left-2 top-2 text-xs text-slate-400">R$</span>
                         <input aria-label={`Valor da parcela ${i + 1}`} inputMode="decimal" value={parte.valor}
-                          placeholder="0,00" disabled={carrinhoBloqueado}
+                          placeholder="0,00" disabled={pagamentoBloqueado || !!parte.paga}
                           onChange={e => setDivisao(divisao.map((p, j) => i === j ? { ...p, valor: e.target.value } : p))}
                           className="w-full rounded-lg border border-slate-700 bg-slate-900 py-2 pl-7 pr-2 text-right text-sm text-white" />
                       </div>
-                      <button type="button" aria-label={`Remover parcela ${i + 1}`} disabled={carrinhoBloqueado || divisao.length <= 2}
+                      {parte.paga ? <span title={`Parcela ${i + 1} paga`} className="flex items-center gap-1 text-xs font-bold text-emerald-400"><CheckCircle2 size={14} /> Pago</span> :
+                      <button type="button" aria-label={`Remover parcela ${i + 1}`} disabled={pagamentoBloqueado || divisao.length <= 2}
                         onClick={() => setDivisao(divisao.filter((_, j) => i !== j))}
-                        className="rounded-lg px-2 text-slate-400 hover:bg-slate-800 disabled:opacity-30"><X size={16} /></button>
+                        className="rounded-lg px-2 text-slate-400 hover:bg-slate-800 disabled:opacity-30"><X size={16} /></button>}
                     </div>
                   ))}
                   <div className="flex items-center justify-between gap-2">
-                    <button type="button" disabled={carrinhoBloqueado || divisao.length >= 100}
+                    <button type="button" disabled={pagamentoBloqueado || divisao.length >= 100}
                       onClick={() => setDivisao([...divisao, { forma: "pix", valor: "" }])}
                       className="px-1 py-1.5 text-xs font-bold text-brand-300 hover:underline disabled:opacity-50">Adicionar parcela</button>
                     <span aria-live="polite" className={`text-xs font-bold ${divisaoOk ? "text-emerald-400" : "text-amber-400"}`}>
@@ -1601,7 +1742,7 @@ export default function PDV() {
                     type="text"
                     inputMode="decimal"
                     aria-label="Dinheiro recebido"
-                    disabled={carrinhoBloqueado}
+                    disabled={pagamentoBloqueado}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !loading && !pixLoading && !maqModal && !pixModal) {
                         e.preventDefault();
@@ -1618,7 +1759,7 @@ export default function PDV() {
                   {[parteDinheiro, 50, 100, 200].map((v, idx) => (
                     <button
                       key={`${v}-${idx}`}
-                      disabled={carrinhoBloqueado}
+                      disabled={pagamentoBloqueado}
                       onClick={() => setValorRecebido(v.toFixed(2).replace(".", ","))}
                       className="py-2 rounded-xl bg-slate-900/70 hover:bg-slate-700 text-slate-300 text-xs font-black transition-colors active:scale-95"
                     >
@@ -1639,7 +1780,7 @@ export default function PDV() {
                 <label className="text-slate-500 text-[10px] font-black uppercase tracking-widest mb-2 block">Selecionar Cliente</label>
                 <select
                   aria-label="Cliente do fiado"
-                  disabled={carrinhoBloqueado}
+                  disabled={pagamentoBloqueado}
                   value={clienteFiado}
                   onChange={(e) => setClienteFiado(e.target.value ? Number(e.target.value) : "")}
                   className="w-full px-4 py-3 bg-slate-900/50 border border-slate-700 rounded-xl text-white text-sm font-bold focus:outline-none focus:border-brand-500 appearance-none shadow-inner"
@@ -1731,7 +1872,7 @@ export default function PDV() {
                 ) : (
                   <>
                     <CheckCircle2 size={22} />
-                    <span>{planoDivididoRef.current ? "RETOMAR VENDA" : "FINALIZAR VENDA"}</span>
+                    <span>{(emVooRef.current && !maqModal && !pixMp) || parcelasPagas.length || planoDivididoRef.current?.incerto ? "RETOMAR VENDA" : "FINALIZAR VENDA"}</span>
                     {carrinho.length > 0 && <span className="text-base font-bold opacity-90">· {moeda(total)}</span>}
                   </>
                 )}
@@ -1785,7 +1926,7 @@ export default function PDV() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className="absolute inset-0 bg-[#020617]/90 backdrop-blur-sm"
-              onClick={cancelarPix}
+              onClick={() => setPixModal(null)}
             />
             <motion.div
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
@@ -1801,7 +1942,7 @@ export default function PDV() {
                   <Smartphone size={20} />
                 </div>
                 <h2 className="text-white font-black text-xl tracking-tight">PAGAMENTO PIX</h2>
-                <button onClick={cancelarPix} className="w-10 h-10 rounded-xl hover:bg-slate-800 flex items-center justify-center text-slate-500 transition-colors">
+                <button onClick={() => setPixModal(null)} className="w-10 h-10 rounded-xl hover:bg-slate-800 flex items-center justify-center text-slate-500 transition-colors">
                   <X size={20} />
                 </button>
               </div>
@@ -1822,7 +1963,7 @@ export default function PDV() {
                 <p className="text-slate-500 text-[10px] font-black uppercase tracking-widest mb-1">Total a Pagar</p>
                 <p className="text-brand-400 font-black text-3xl tracking-tighter">
                   <span className="text-lg mr-1">R$</span>
-                  {decimal2(planoDivididoRef.current?.parcelas[planoDivididoRef.current.proxima]?.valor ?? total)}
+                  {decimal2(planoDivididoRef.current?.parcelas[planoDivididoRef.current.atual]?.valor ?? total)}
                 </p>
               </div>
 
@@ -1850,7 +1991,7 @@ export default function PDV() {
 
               <div className="flex gap-3">
                 <button
-                  onClick={cancelarPix}
+                  onClick={() => setPixModal(null)}
                   className="flex-1 px-4 py-4 bg-slate-800 hover:bg-slate-700 text-slate-400 rounded-2xl text-sm font-black uppercase tracking-widest transition-all"
                 >
                   VOLTAR
@@ -1961,12 +2102,12 @@ export default function PDV() {
                       </div>
                     </div>
                   )}
-                  {!planoDivididoRef.current && <button
+                  <button
                     onClick={cancelarPixMp}
                     className="w-full px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-2xl text-xs font-black uppercase tracking-widest transition-all"
                   >
                     Cancelar cobrança
-                  </button>}
+                  </button>
                 </>
               )}
 
@@ -1983,19 +2124,19 @@ export default function PDV() {
               {pixMp.fase === "erro" && (
                 <>
                   <AlertCircle size={48} className="mx-auto text-amber-400 mb-4" />
-                  <p className="text-white font-black text-lg mb-2">PIX APROVADO, VENDA NÃO FECHOU</p>
+                  <p className="text-white font-black text-lg mb-2">{pixMp.cobranca.aprovado ? "PIX APROVADO, VENDA NÃO FECHOU" : "O PIX NÃO FOI PAGO"}</p>
                   <p className="text-slate-400 text-sm mb-4">{pixMp.erro}</p>
-                  <p className="text-amber-300 text-xs mb-4">
-                    O dinheiro entrou no Mercado Pago. Corrija o motivo (estoque, por exemplo) e registre a venda — não cobre o cliente de novo.
-                  </p>
-                  <button
+                  {pixMp.cobranca.aprovado && <p className="text-amber-300 text-xs mb-4">
+                    O dinheiro entrou no Mercado Pago. Corrija o motivo (estoque, por exemplo) e toque em RETOMAR VENDA. Não cobre o cliente de novo.
+                  </p>}
+                  {pixMp.cobranca.aprovado && <button
                     onClick={() => {
                       void fecharVendaPixMp(pixMp.cobranca);
                     }}
                     className="w-full px-4 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-2xl text-xs font-black uppercase tracking-widest mb-2"
                   >
                     Tentar fechar de novo
-                  </button>
+                  </button>}
                   <button
                     onClick={cancelarPixMp}
                     className="w-full px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-2xl text-xs font-black uppercase tracking-widest"
